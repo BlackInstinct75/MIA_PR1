@@ -1,111 +1,184 @@
+"""Interfaz Gradio del asistente jurídico de PORTAM & Asociados.
+
+Ejecución local:
+    python app.py
+Despliegue:
+    Hugging Face Spaces (SDK Gradio, app_file: app.py)
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import date, timedelta
 from pathlib import Path
+
 import gradio as gr
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# Importación flexible por si aún estás montando src/agent.py
-try:
-    from src.agent import ejecutar_triaje  # Esperado: devuelve (resumen_md, ruta_informe_o_None, alerta_humana_md)
-except ImportError:
-    ejecutar_triaje = None
+# Importación directa: si falta una dependencia, la app debe fallar de forma visible,
+# nunca simular un informe. Ver README §"Solución de problemas".
+from src.agent import estado_indice, ejecutar_triaje
+from src.rag import indexar_base_documental
 
 BASE_DIR = Path(__file__).resolve().parent
 INFORMES_DIR = BASE_DIR / "informes_preliminares"
 INFORMES_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def _fallback_triaje(hechos: str, rama: str, fecha_hecho: str) -> tuple[str, str | None, str]:
-    """Respuesta temporal mientras terminas de conectar src/agent.py."""
-    resumen = (
-        f"### Borrador de triaje preliminar ({rama})\n\n"
-        f"**Fecha de referencia:** {fecha_hecho or 'No indicada'}\n\n"
-        f"**Hechos resumidos:** {hechos.strip()}\n\n"
-        "> *Nota:* `src/agent.py` aún no está conectado o no expone `ejecutar_triaje(hechos, rama, fecha_hecho)`."
+def _estado_corpus_md() -> str:
+    try:
+        estado = estado_indice()
+    except Exception as exc:  # noqa: BLE001
+        return f"⚠️ No se pudo consultar el corpus: `{exc}`"
+    icono = "✅" if estado["fragmentos"] else "⚠️"
+    return (
+        f"{icono} **Corpus:** {estado['documentos']} documentos · "
+        f"{estado['fragmentos']} fragmentos · "
+        f"índice vectorial {'creado' if estado['indexado'] else 'pendiente de crear'}"
     )
-    ruta_demo = INFORMES_DIR / "BORRADOR_DEMO.md"
-    ruta_demo.write_text(resumen, encoding="utf-8")
-    alerta = (
-        "**Revisión humana obligatoria:** Verifica vigencia normativa, "
-        "cómputo exacto de plazos y estrategia procesal antes de actuar."
-    )
-    return resumen, str(ruta_demo), alerta
+
+
+def _estado_servicios_md() -> str:
+    llm = "✅ OpenRouter" if os.getenv("OPENROUTER_API_KEY") else "❌ sin OPENROUTER_API_KEY"
+    if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
+        trazas = "✅ Langfuse"
+    else:
+        trazas = "⚠️ Langfuse sin configurar (la app funciona, pero no se trazan ejecuciones)"
+    return f"**Servicios:** {llm} · {trazas}"
+
+
+hoy = date.today()
+HACE_2_DIAS = (hoy - timedelta(days=2)).isoformat()
+HACE_5_DIAS = (hoy - timedelta(days=5)).isoformat()
+HACE_9_DIAS = (hoy - timedelta(days=9)).isoformat()
+
+EJEMPLOS_CASOS = [
+    [
+        "A un trabajador con contrato indefinido y 4 años de antigüedad le han comunicado un "
+        "despido disciplinario por escrito alegando bajo rendimiento, sin carta previa ni "
+        "expediente previo. Quiere saber si puede impugnarlo y qué plazo tiene.",
+        "Derecho Laboral",
+        HACE_2_DIAS,
+    ],
+    [
+        "Un empleado lleva dos semanas de baja médica por incapacidad temporal y la empresa le "
+        "exige acudir a una reunión presencial o le descuenta horas del finiquito por no haber "
+        "preavisado la ausencia médica.",
+        "Derecho Laboral",
+        HACE_5_DIAS,
+    ],
+    [
+        "Una trabajadora con contrato indefinido y 12 años de antigüedad, con salario bruto anual "
+        "de 34.000 euros, ha recibido una carta de despido objetivo por causas organizativas con "
+        "efectos inmediatos, sin preaviso y sin indemnización. Quiere saber qué puede reclamar.",
+        "Derecho Laboral",
+        HACE_2_DIAS,
+    ],
+    [
+        "Un trabajador reclama 46 horas extraordinarias impagadas de los últimos ocho meses, "
+        "valoradas a 18 euros la hora ordinaria, con un recargo del 50 % fijado en convenio. "
+        "¿Cuánto puede reclamar y hasta cuándo puede hacerlo?",
+        "Derecho Laboral",
+        HACE_9_DIAS,
+    ],
+    [
+        "Un inquilino consulta porque el casero quiere subirle la renta un 12 % este mes en un "
+        "contrato de vivienda habitual firmado hace dos años.",
+        "Civil / Arrendamientos (fuera de ámbito)",
+        HACE_2_DIAS,
+    ],
+]
 
 
 def analizar_caso(hechos: str, rama: str, fecha_hecho: str):
     if not hechos or not hechos.strip():
-        raise gr.Error("Introduce los hechos o el resumen del caso antes de generar el informe preliminar.")
+        raise gr.Error("Introduce los hechos o el resumen del caso antes de generar el informe.")
 
-    if ejecutar_triaje is not None:
-        resumen_md, ruta_informe, alerta_md = ejecutar_triaje(
+    if len(hechos.strip()) < 25:
+        raise gr.Error("Describe los hechos con algo más de detalle (mínimo ~25 caracteres).")
+
+    try:
+        resumen_md, ruta_informe, alerta_md, trace_url = ejecutar_triaje(
             hechos=hechos.strip(),
             rama=rama,
             fecha_hecho=(fecha_hecho or "").strip(),
         )
-    else:
-        resumen_md, ruta_informe, alerta_md = _fallback_triaje(hechos, rama, fecha_hecho)
+    except Exception as exc:  # noqa: BLE001 - mostrar el fallo, no ocultarlo
+        raise gr.Error(
+            f"No se pudo ejecutar el agente ({type(exc).__name__}: {exc}). "
+            "Revisa OPENROUTER_API_KEY y las dependencias instaladas."
+        ) from exc
 
     contenido_informe = ""
     archivo_descarga = None
-
     if ruta_informe:
         ruta_path = Path(ruta_informe)
         if ruta_path.exists():
             contenido_informe = ruta_path.read_text(encoding="utf-8")
             archivo_descarga = str(ruta_path)
-
     if not contenido_informe:
         contenido_informe = resumen_md
 
-    return resumen_md, alerta_md, contenido_informe, archivo_descarga
+    if trace_url:
+        traza_md = f"[Abrir traza en Langfuse]({trace_url})"
+    else:
+        traza_md = "_Trazas no configuradas (define LANGFUSE_PUBLIC_KEY y LANGFUSE_SECRET_KEY)._"
+
+    return resumen_md, alerta_md, traza_md, contenido_informe, archivo_descarga
 
 
-EJEMPLOS_CASOS = [
-    [
-        "A un trabajador con contrato indefinido y 4 años de antigüedad le han comunicado hoy por escrito un despido disciplinario alegando bajo rendimiento, sin carta previa ni expediente previo. Quiere saber si puede impugnarlo y qué plazo tiene.",
-        "Derecho Laboral",
-        "2026-11-23",
-    ],
-    [
-        "Un empleado lleva dos semanas de baja médica por incapacidad temporal y la empresa le exige acudir a una reunión presencial o le descuenta horas del finiquito por no haber preavisado una ausencia médica.",
-        "Derecho Laboral",
-        "2026-11-20",
-    ],
-    [
-        "Un inquilino nos consulta porque el casero quiere subirle la renta un 12% este mes en un contrato de vivienda habitual firmado hace dos años.",
-        "Civil / Arrendamientos (próxima fase)",
-        "2026-11-23",
-    ],
-]
+def indexar(progreso=gr.Progress()):
+    progreso(0.1, desc="Leyendo corpus…")
+    try:
+        n = indexar_base_documental(forzar=True)
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(f"No se pudo indexar: {exc}") from exc
+    progreso(1.0, desc="Listo")
+    if n == 0:
+        raise gr.Error("No hay documentos en data/. Añade el corpus antes de indexar.")
+    gr.Info(f"Corpus indexado: {n} fragmentos.")
+    return _estado_corpus_md()
 
-with gr.Blocks(title="PORTAM & Asociados Abogados — Asistente Jurídico") as demo:
+
+with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=gr.themes.Soft()) as demo:
     gr.Markdown(
         """
         # PORTAM & Asociados Abogados
-        ### Asistente de Triaje Jurídico e Informes Preliminares (RAG + Agente + Human-in-the-Loop)
-        Introduce los hechos del caso para localizar normativa aplicable, detectar plazos críticos y generar un **informe preliminar** de trabajo antes del estudio jurídico detallado.
+        ### Asistente de triaje jurídico e informes preliminares
+        **RAG + Agente DeepAgents + Skills + Langfuse + Human-in-the-Loop**
+
+        Introduce los hechos del caso para localizar normativa aplicable, detectar plazos
+        críticos y generar un **borrador de informe preliminar** antes del estudio jurídico
+        detallado. El agente nunca sustituye el criterio del letrado.
         """
     )
+    estado_corpus = gr.Markdown(_estado_corpus_md())
+    gr.Markdown(_estado_servicios_md())
 
     with gr.Row():
         with gr.Column(scale=1):
             rama_input = gr.Dropdown(
                 choices=[
                     "Derecho Laboral",
-                    "Civil / Arrendamientos (próxima fase)",
-                    "Consumo / Mercantil (próxima fase)",
+                    "Civil / Arrendamientos (fuera de ámbito)",
+                    "Consumo / Mercantil (fuera de ámbito)",
                 ],
                 value="Derecho Laboral",
                 label="Área jurídica",
             )
             fecha_input = gr.Textbox(
-                label="Fecha clave del hecho (opcional, YYYY-MM-DD)",
+                label="Fecha clave del hecho (YYYY-MM-DD)",
                 placeholder="Ej. 2026-11-23",
             )
             hechos_input = gr.Textbox(
-                label="Hechos del caso / consulta del cliente",
-                lines=8,
-                placeholder="Describe aquí los hechos relevantes, fechas, tipo de contrato o situación...",
+                label="Hechos del caso / consulta del letrado",
+                lines=9,
+                placeholder=(
+                    "Describe los hechos relevantes, fechas, tipo de contrato, antigüedad, "
+                    "salario… Sustituye nombres reales por roles (trabajador A, empresa B)."
+                ),
             )
 
             with gr.Row():
@@ -113,10 +186,7 @@ with gr.Blocks(title="PORTAM & Asociados Abogados — Asistente Jurídico") as d
                     components=[hechos_input, fecha_input],
                     value="Limpiar",
                 )
-                btn_analizar = gr.Button(
-                    "Generar informe preliminar",
-                    variant="primary",
-                )
+                btn_analizar = gr.Button("Generar informe preliminar", variant="primary")
 
             gr.Examples(
                 examples=EJEMPLOS_CASOS,
@@ -124,13 +194,29 @@ with gr.Blocks(title="PORTAM & Asociados Abogados — Asistente Jurídico") as d
                 label="Casos de prueba rápidos",
             )
 
+            with gr.Accordion("Estado del sistema y mantenimiento", open=False):
+                gr.Markdown(
+                    "El índice vectorial se reconstruye automáticamente cuando cambia el "
+                    "corpus. Usa el botón solo si actualizas `data/` y quieres forzar el "
+                    "reindexado (consume tokens de embeddings)."
+                )
+                btn_indexar = gr.Button("Reindexar corpus")
+                estado_indexado = gr.Markdown()
+
         with gr.Column(scale=1):
             alerta_output = gr.Markdown(
-                value="**Supervisión humana:** El agente prepara un borrador de triaje; la validación jurídica final corresponde siempre al abogado.",
-                label="Control de urgencia y revisión humana",
+                value=(
+                    "**Supervisión humana:** el agente prepara un borrador; la validación "
+                    "jurídica final corresponde siempre al letrado."
+                ),
+                label="Urgencia y revisión humana",
+            )
+            traza_output = gr.Markdown(
+                value="_La traza de la ejecución aparecerá aquí._",
+                label="Observabilidad",
             )
             resumen_output = gr.Markdown(
-                value="*Aquí aparecerá el resumen del análisis y la normativa consultada.*",
+                value="*Aquí aparecerá el resumen del triaje y la normativa consultada.*",
                 label="Resumen de triaje",
             )
 
@@ -138,15 +224,20 @@ with gr.Blocks(title="PORTAM & Asociados Abogados — Asistente Jurídico") as d
         informe_md_output = gr.Code(
             label="Contenido del informe generado",
             language="markdown",
-            lines=16,
+            lines=18,
         )
         archivo_output = gr.File(label="Descargar informe (.md)")
 
     btn_analizar.click(
         fn=analizar_caso,
         inputs=[hechos_input, rama_input, fecha_input],
-        outputs=[resumen_output, alerta_output, informe_md_output, archivo_output],
+        outputs=[resumen_output, alerta_output, traza_output, informe_md_output, archivo_output],
     )
+    btn_indexar.click(fn=indexar, outputs=[estado_indexado])
+
 
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0", server_port=7860)
+    demo.queue(default_concurrency_limit=2).launch(
+        server_name="0.0.0.0",
+        server_port=int(os.getenv("PORT", os.getenv("GRADIO_SERVER_PORT", "7860"))),
+    )

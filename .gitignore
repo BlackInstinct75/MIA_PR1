@@ -1,2 +1,28 @@
+# Secretos
 .env
-.venv
+.env.*
+!.env.example
+
+# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Índice vectorial (se regenera con: python -m src.rag --forzar)
+.chroma_db/
+
+# Informes generados por el agente (no versionar datos de casos)
+informes_preliminares/*.md
+!informes_preliminares/.gitkeep
+
+# Sistema
+.DS_Store
+Thumbs.db

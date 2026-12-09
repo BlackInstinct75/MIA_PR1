@@ -1,3 +1,18 @@
+"""RAG documental de PORTAM & Asociados.
+
+Indexa el corpus de `data/` en ChromaDB y devuelve fragmentos citables con su fuente.
+
+Diseño:
+- Troceado por encabezados Markdown para conservar la estructura artículo/apartado.
+- Metadatos por fragmento: `fuente`, `rama`, sección y `chunk_idx`.
+- Reindexado incremental mediante hash del corpus (`.chroma_db/.corpus_hash`).
+- Respaldo léxico determinista si no hay API key, no hay corpus o falla el vector store.
+
+Uso CLI:
+    python -m src.rag --consulta "despido disciplinario sin carta"
+    python -m src.rag --forzar
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -18,9 +33,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 CHROMA_DIR = BASE_DIR / ".chroma_db"
 COLLECTION_NAME = "portam_normativa_juridica"
+EXTENSIONES = {".md", ".txt"}
 
 
 def _get_embeddings() -> OpenAIEmbeddings | None:
+    """Embeddings vía OpenRouter. Devuelve None si no hay clave (modo léxico)."""
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
         return None
@@ -28,13 +45,25 @@ def _get_embeddings() -> OpenAIEmbeddings | None:
     return OpenAIEmbeddings(
         model=model_name,
         api_key=api_key,
-        base_url="https://openrouter.ai/api/v1",
+        base_url=os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+        check_embedding_ctx_length=False,
+    )
+
+
+def _iter_documentos() -> list[Path]:
+    if not DATA_DIR.exists():
+        return []
+    return sorted(
+        ruta
+        for ruta in DATA_DIR.rglob("*")
+        if ruta.is_file() and ruta.suffix.lower() in EXTENSIONES
     )
 
 
 def _cargar_documentos_base() -> list[Document]:
-    """Lee archivos .md y .txt dentro de data/ y los trocea conservando estructura."""
-    if not DATA_DIR.exists():
+    """Lee .md y .txt de data/ y los trocea conservando la estructura de encabezados."""
+    archivos = _iter_documentos()
+    if not archivos:
         return []
 
     header_splitter = MarkdownHeaderTextSplitter(
@@ -52,8 +81,6 @@ def _cargar_documentos_base() -> list[Document]:
     )
 
     documentos_finales: list[Document] = []
-    archivos = sorted(list(DATA_DIR.rglob("*.md")) + list(DATA_DIR.rglob("*.txt")))
-
     for ruta in archivos:
         raw_text = ruta.read_text(encoding="utf-8").strip()
         if not raw_text:
@@ -67,8 +94,7 @@ def _cargar_documentos_base() -> list[Document]:
         else:
             secciones = [Document(page_content=raw_text)]
 
-        chunks = text_splitter.split_documents(secciones)
-        for idx, chunk in enumerate(chunks):
+        for idx, chunk in enumerate(text_splitter.split_documents(secciones)):
             meta = dict(chunk.metadata or {})
             meta.update(
                 {
@@ -85,27 +111,30 @@ def _cargar_documentos_base() -> list[Document]:
 def _hash_documentos(docs: list[Document]) -> str:
     h = hashlib.sha256()
     for d in docs:
-        h.update(str(d.metadata).encode("utf-8"))
+        h.update(str(sorted(d.metadata.items())).encode("utf-8"))
         h.update(b"\n")
         h.update(d.page_content.encode("utf-8"))
     return h.hexdigest()
 
 
 def indexar_base_documental(forzar: bool = False) -> int:
-    """Indexa los documentos de data/ en ChromaDB y devuelve el número de chunks indexados."""
+    """Indexa data/ en ChromaDB. Devuelve el número de fragmentos activos (0 si no hay corpus)."""
     docs = _cargar_documentos_base()
     if not docs:
         return 0
 
     embeddings = _get_embeddings()
     if embeddings is None:
-        raise ValueError("No se puede indexar en ChromaDB sin OPENROUTER_API_KEY configurada.")
+        raise ValueError(
+            "No se puede indexar sin OPENROUTER_API_KEY. "
+            "Añádela al .env o usa el modo de respaldo léxico."
+        )
 
     CHROMA_DIR.mkdir(parents=True, exist_ok=True)
     hash_actual = _hash_documentos(docs)
     hash_file = CHROMA_DIR / ".corpus_hash"
 
-    if not forzar and hash_file.exists() and CHROMA_DIR.exists():
+    if not forzar and hash_file.exists():
         if hash_file.read_text(encoding="utf-8").strip() == hash_actual:
             vectorstore = Chroma(
                 collection_name=COLLECTION_NAME,
@@ -114,26 +143,25 @@ def indexar_base_documental(forzar: bool = False) -> int:
             )
             return vectorstore._collection.count()
 
-    # Reinicio limpio si se reindexa para evitar duplicados
+    # Reindexado limpio para evitar fragmentos obsoletos o duplicados.
     if CHROMA_DIR.exists():
-        for item in CHROMA_DIR.iterdir():
+        for item in sorted(CHROMA_DIR.rglob("*"), reverse=True):
             if item.is_file():
                 item.unlink()
             elif item.is_dir():
-                for sub in sorted(item.rglob("*"), reverse=True):
-                    if sub.is_file():
-                        sub.unlink()
-                    elif sub.is_dir():
-                        sub.rmdir()
                 item.rmdir()
+
     CHROMA_DIR.mkdir(parents=True, exist_ok=True)
 
     ids = [
-        hashlib.md5(f"{d.metadata.get('fuente')}_{d.metadata.get('chunk_idx')}_{d.page_content[:60]}".encode("utf-8")).hexdigest()
-        for d in docs
+        hashlib.md5(
+            f"{d.metadata.get('fuente')}|{d.metadata.get('chunk_idx')}|"
+            f"{d.page_content[:60]}|{i}".encode("utf-8")
+        ).hexdigest()
+        for i, d in enumerate(docs)
     ]
 
-    vectorstore = Chroma.from_documents(
+    Chroma.from_documents(
         documents=docs,
         embedding=embeddings,
         collection_name=COLLECTION_NAME,
@@ -144,8 +172,8 @@ def indexar_base_documental(forzar: bool = False) -> int:
     return len(docs)
 
 
-def _busqueda_lexica_fallback(consulta: str, k: int = 4) -> str:
-    """Respaldo local por coincidencia de términos si no hay API key o índice vectorial."""
+def _busqueda_lexica_fallback(consulta: str, k: int = 4, rama: str = "") -> str:
+    """Respaldo determinista por coincidencia de términos (sin embeddings)."""
     if not DATA_DIR.exists():
         return "No existen documentos en data/ ni índice vectorial disponible."
 
@@ -154,7 +182,11 @@ def _busqueda_lexica_fallback(consulta: str, k: int = 4) -> str:
         return "Consulta demasiado corta para buscar en la base documental."
 
     candidatos: list[tuple[int, str, str]] = []
-    for ruta in sorted(list(DATA_DIR.rglob("*.md")) + list(DATA_DIR.rglob("*.txt"))):
+    for ruta in _iter_documentos():
+        if rama:
+            rel_parts = ruta.relative_to(DATA_DIR).parts
+            if (rel_parts[0] if len(rel_parts) > 1 else "general") != rama:
+                continue
         texto = ruta.read_text(encoding="utf-8")
         bloques = [b.strip() for b in re.split(r"\n(?=#{1,3}\s+)", texto) if b.strip()]
         for bloque in bloques:
@@ -168,58 +200,81 @@ def _busqueda_lexica_fallback(consulta: str, k: int = 4) -> str:
         return "No se encontraron fragmentos relevantes en data/ para esta consulta."
 
     candidatos.sort(key=lambda x: x[0], reverse=True)
-    partes = []
-    for score, fuente, frag in candidatos[:k]:
-        partes.append(f"### Fuente: {fuente} (coincidencias: {score})\n{frag}")
+    partes = [
+        f"### Fuente: {fuente} (coincidencias: {score})\n{frag}"
+        for score, fuente, frag in candidatos[:k]
+    ]
     return "\n\n---\n\n".join(partes)
 
 
-def buscar_en_base_documental(consulta: str, k: int = 4) -> str:
-    """Busca fragmentos normativos y criterios internos relevantes para la consulta."""
+def buscar_en_base_documental(consulta: str, k: int = 4, rama: str = "") -> str:
+    """Devuelve fragmentos del corpus relevantes para `consulta`, con su fuente.
+
+    Args:
+        consulta: texto libre del abogado.
+        k: número máximo de fragmentos.
+        rama: carpeta de primer nivel de data/ por la que filtrar (p. ej. "derecho_laboral").
+    """
     embeddings = _get_embeddings()
     if embeddings is None:
-        return _busqueda_lexica_fallback(consulta, k=k)
+        return _busqueda_lexica_fallback(consulta, k=k, rama=rama)
 
     try:
-        total_chunks = indexar_base_documental(forzar=False)
-        if total_chunks == 0:
-            return _busqueda_lexica_fallback(consulta, k=k)
+        if indexar_base_documental(forzar=False) == 0:
+            return _busqueda_lexica_fallback(consulta, k=k, rama=rama)
 
         vectorstore = Chroma(
             collection_name=COLLECTION_NAME,
             embedding_function=embeddings,
             persist_directory=str(CHROMA_DIR),
         )
-        resultados = vectorstore.similarity_search(consulta, k=k)
+        filtro = {"rama": rama} if rama else None
+        resultados = vectorstore.similarity_search(consulta, k=k, filter=filtro)
         if not resultados:
-            return _busqueda_lexica_fallback(consulta, k=k)
+            return _busqueda_lexica_fallback(consulta, k=k, rama=rama)
 
         formateados: list[str] = []
         for idx, doc in enumerate(resultados, start=1):
             meta = doc.metadata or {}
             fuente = meta.get("fuente", "desconocida")
-            rama = meta.get("rama", "general")
-            seccion = meta.get("articulo_o_apartado") or meta.get("capitulo_o_seccion") or meta.get("titulo") or ""
-            cabecera = f"[{idx}] Fuente: `{fuente}` | Rama: `{rama}`"
+            rama_doc = meta.get("rama", "general")
+            seccion = (
+                meta.get("articulo_o_apartado")
+                or meta.get("capitulo_o_seccion")
+                or meta.get("titulo")
+                or ""
+            )
+            cabecera = f"[{idx}] Fuente: `{fuente}` | Rama: `{rama_doc}`"
             if seccion:
                 cabecera += f" | Sección: `{seccion}`"
             formateados.append(f"{cabecera}\n{doc.page_content.strip()}")
 
         return "\n\n---\n\n".join(formateados)
-    except Exception as exc:
-        fallback = _busqueda_lexica_fallback(consulta, k=k)
-        return f"(Aviso RAG: usando respaldo léxico tras error '{exc}')\n\n{fallback}"
+    except Exception as exc:  # noqa: BLE001 - el respaldo debe ser siempre posible
+        fallback = _busqueda_lexica_fallback(consulta, k=k, rama=rama)
+        return f"(Aviso RAG: respaldo léxico tras error '{exc}')\n\n{fallback}"
+
+
+def estado_indice() -> dict[str, int]:
+    """Resumen del corpus para scripts de verificación y para la interfaz."""
+    docs = _cargar_documentos_base()
+    return {
+        "documentos": len(_iter_documentos()),
+        "fragmentos": len(docs),
+        "indexado": CHROMA_DIR.exists() and (CHROMA_DIR / ".corpus_hash").exists(),
+    }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Indexación y prueba del RAG de PORTAM & Asociados.")
     parser.add_argument("--forzar", action="store_true", help="Reindexar desde cero aunque no haya cambios.")
     parser.add_argument("--consulta", type=str, default="", help="Consulta de prueba tras indexar.")
+    parser.add_argument("--rama", type=str, default="", help="Filtrar por rama (carpeta de data/).")
     args = parser.parse_args()
 
     n = indexar_base_documental(forzar=args.forzar)
-    print(f"Chunks indexados / activos en ChromaDB: {n}")
+    print(f"Fragmentos indexados / activos en ChromaDB: {n}")
 
     if args.consulta:
         print("\n--- RESULTADOS DE BÚSQUEDA ---")
-        print(buscar_en_base_documental(args.consulta))
+        print(buscar_en_base_documental(args.consulta, rama=args.rama))
