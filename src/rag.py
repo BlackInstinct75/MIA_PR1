@@ -144,14 +144,18 @@ def indexar_base_documental(forzar: bool = False) -> int:
             return vectorstore._collection.count()
 
     # Reindexado limpio para evitar fragmentos obsoletos o duplicados.
-    if CHROMA_DIR.exists():
-        for item in sorted(CHROMA_DIR.rglob("*"), reverse=True):
-            if item.is_file():
-                item.unlink()
-            elif item.is_dir():
-                item.rmdir()
-
+    # Se elimina la colección (no los ficheros) para no bloquear SQLite en Windows.
     CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        import chromadb
+
+        cliente = chromadb.PersistentClient(path=str(CHROMA_DIR))
+        try:
+            cliente.delete_collection(COLLECTION_NAME)
+        except Exception:  # noqa: BLE001 - la colección puede no existir
+            pass
+    except Exception:  # noqa: BLE001 - si chromadb no coopera, se reconstruye después
+        pass
 
     ids = [
         hashlib.md5(

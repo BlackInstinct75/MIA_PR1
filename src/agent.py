@@ -230,7 +230,7 @@ def calcular_plazo_dias_habiles(
 
     detalle = ""
     if excluidos:
-        detalle = "\nFestivos descartados: " + ", ".join(excluidos[:8])
+        detalle = "\nDías descartados: " + ", ".join(excluidos[:8])
         if len(excluidos) > 8:
             detalle += f" (+{len(excluidos) - 8} más)"
 

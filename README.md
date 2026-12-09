@@ -5,6 +5,7 @@ colorFrom: indigo
 colorTo: gray
 sdk: gradio
 sdk_version: "5.12.0"
+python_version: "3.12"
 app_file: app.py
 pinned: false
 ---
@@ -202,6 +203,9 @@ prohíbe y todo informe termina con la advertencia de revisión profesional.
 ---
 
 ## 5. Puesta en marcha local
+
+**Requisitos:** Python **3.11 o superior** (el SDK de Langfuse y Gradio 5 no soportan
+versiones anteriores) y una clave de OpenRouter.
 
 ```bash
 git clone <repo>
