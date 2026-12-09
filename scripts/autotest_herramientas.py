@@ -13,6 +13,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+# Consola de Windows (cp1252) no soporta flechas ni algunos símbolos.
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:  # noqa: BLE001
+    pass
+
 from src.agent import (  # noqa: E402
     calcular_indemnizacion_despido,
     calcular_plazo_dias_habiles,

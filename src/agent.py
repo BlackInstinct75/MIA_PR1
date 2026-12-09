@@ -13,6 +13,7 @@ Punto de entrada: `ejecutar_triaje()`, consumido por `app.py`.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
@@ -35,6 +36,10 @@ from pydantic import BaseModel, Field
 from src.rag import buscar_en_base_documental, estado_indice
 
 load_dotenv()
+
+# Langfuse avisa por stderr de metadatos internos de LangGraph que no aportan nada
+# ("Propagated attribute 'metadata.lc_agent_name' is None"). Se silencia ese ruido.
+logging.getLogger("langfuse").setLevel(logging.ERROR)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 INFORMES_DIR = BASE_DIR / "informes_preliminares"
@@ -90,17 +95,23 @@ def _get_langfuse_handler():
     """Devuelve el CallbackHandler de Langfuse si hay credenciales configuradas."""
     if not (os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")):
         return None
+
+    handler = None
     try:
         from langfuse.langchain import CallbackHandler  # SDK v3+
 
-        return CallbackHandler()
+        handler = CallbackHandler()
     except Exception:  # noqa: BLE001 - sin trazas la app debe seguir funcionando
         try:
             from langfuse.callback import CallbackHandler  # SDK v2 (compatibilidad)
 
-            return CallbackHandler()
+            handler = CallbackHandler()
         except Exception:  # noqa: BLE001
             return None
+
+    # El cliente de Langfuse reinicia el nivel del logger al inicializarse.
+    logging.getLogger("langfuse").setLevel(logging.ERROR)
+    return handler
 
 
 def _url_traza(trace_id: str) -> str:
@@ -118,16 +129,13 @@ def _url_traza(trace_id: str) -> str:
 
 
 def _trace_id_actual(handler) -> str:
+    """Devuelve el id de la traza raíz de la última ejecución.
+
+    Se usa `last_trace_id`, que el CallbackHandler establece al cerrar el run raíz. No se
+    llama a `get_current_trace_id()` porque fuera de un span activo genera un aviso inútil.
+    """
     if handler is None:
         return ""
-    try:
-        from langfuse import get_client
-
-        trace_id = get_client().get_current_trace_id()
-        if trace_id:
-            return str(trace_id)
-    except Exception:  # noqa: BLE001
-        pass
     return str(getattr(handler, "last_trace_id", "") or "")
 
 
@@ -195,11 +203,13 @@ def calcular_plazo_dias_habiles(
 ) -> str:
     """Calcula la fecha límite sumando días hábiles procesales desde `fecha_inicio_iso`.
 
-    Excluye sábados, domingos y festivos nacionales del año de inicio. El día de inicio no
-    se computa (art. 130.2 LRJS).
+    Pasa la fecha del hecho TAL CUAL (p. ej. la fecha de efectos del despido). NO sumes un
+    día: la herramienta ya empieza a contar al día siguiente (art. 130.2 LRJS).
+
+    Excluye sábados, domingos y festivos nacionales del año de inicio.
 
     Args:
-        fecha_inicio_iso: fecha del hecho (YYYY-MM-DD). El cómputo empieza al día siguiente.
+        fecha_inicio_iso: fecha del hecho (YYYY-MM-DD), sin desplazarla.
         dias_habiles: días hábiles a sumar (20 para el plazo de caducidad del despido).
         computar_agosto: True en despido/extinción (agosto hábil, art. 43.4 LRJS);
             False para el resto de modalidades, donde agosto es inhábil.
@@ -355,16 +365,22 @@ def calcular_reclamacion_horas_extra(
     )
 
 
+def _guardar_informe(titulo_corto: str, contenido_markdown: str) -> Path:
+    """Escribe el borrador en disco y devuelve la ruta creada."""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ruta = INFORMES_DIR / f"EXP_{timestamp}_{_slugify(titulo_corto)}.md"
+    ruta.write_text(contenido_markdown.strip() + "\n", encoding="utf-8")
+    return ruta
+
+
 @tool
 def guardar_informe_preliminar(titulo_corto: str, contenido_markdown: str) -> str:
     """Guarda el borrador del informe en informes_preliminares/ y devuelve la ruta exacta.
 
-    Es la acción autónoma del agente: crea un fichero real en disco.
+    Es la acción autónoma del agente: crea un fichero real en disco. Úsala SIEMPRE como
+    último paso, con el informe completo en Markdown.
     """
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    ruta = INFORMES_DIR / f"EXP_{timestamp}_{_slugify(titulo_corto)}.md"
-    ruta.write_text(contenido_markdown.strip() + "\n", encoding="utf-8")
-    return f"Informe guardado en: {ruta}"
+    return f"Informe guardado en: {_guardar_informe(titulo_corto, contenido_markdown)}"
 
 
 HERRAMIENTAS = [
@@ -425,15 +441,24 @@ Reglas obligatorias:
    criterios internos. Cita la fuente devuelta (`data/...`).
 2. Si no encuentras respaldo documental, escribe `[SIN RESPALDO EN CORPUS]` y explica qué
    falta. Nunca inventes artículos ni números de ley.
-3. Si hay fecha de hecho y un plazo relevante, usa `calcular_plazo_dias_habiles`.
+3. Si hay fecha de hecho y un plazo relevante, usa `calcular_plazo_dias_habiles` pasando la
+   fecha del hecho TAL CUAL (sin sumarle un día: la herramienta ya empieza al día siguiente).
    En despido, agosto cuenta (art. 43.4 LRJS): `computar_agosto=True`.
+   La "FECHA DEL HECHO" del mensaje del usuario es la ÚNICA fecha autoritativa: úsala aunque
+   el relato diga "hoy" o "ayer". No la sustituyas por la fecha actual salvo que no se
+   indique ninguna.
 4. Si se pide indemnización o reclamación económica, usa `calcular_indemnizacion_despido` o
    `calcular_reclamacion_horas_extra`. No hagas aritmética a mano.
-5. Llama SIEMPRE a `guardar_informe_preliminar` al final, con el informe completo en
-   Markdown, salvo que la consulta esté fuera de ámbito.
-6. Nunca des asesoramiento vinculante ni un dictamen definitivo: marca con claridad qué debe
+5. GUARDADO OBLIGATORIO: redacta el informe completo y, como paso previo a tu respuesta
+   final, llama a `guardar_informe_preliminar(titulo_corto, contenido_markdown)`. No está
+   permitido responder sin haber llamado antes a esa herramienta, salvo que la consulta esté
+   fuera de ámbito.
+6. PROHIBIDO usar `write_file`, `edit_file` o cualquier herramienta de sistema de ficheros
+   para el informe: la única vía válida de guardado es `guardar_informe_preliminar`. Si usas
+   `write_file`, el informe NO queda registrado y la tarea se considera fallida.
+7. Nunca des asesoramiento vinculante ni un dictamen definitivo: marca con claridad qué debe
    revisar y validar el abogado, y cierra con la advertencia de revisión humana.
-7. No incluyas datos personales identificativos; usa roles (`trabajador A`, `empresa B`).
+8. No incluyas datos personales identificativos; usa roles (`trabajador A`, `empresa B`).
 
 Estructura del informe: hechos, cuestiones jurídicas, normativa localizada con fuentes,
 plazos, riesgos, próximos pasos y control humano.
@@ -512,7 +537,8 @@ def ejecutar_triaje(
 
     mensaje_usuario = (
         f"Área solicitada: {rama}\n"
-        f"Fecha del hecho: {fecha_hecho or 'No indicada'}\n"
+        f"FECHA DEL HECHO (autoritativa, usar en todos los cómputos): "
+        f"{fecha_hecho or 'No indicada'}\n"
         f"Urgencia detectada en el triaje previo: {decision.urgencia} — {decision.motivo}\n\n"
         f"Hechos del caso:\n{hechos}"
     )
@@ -550,8 +576,22 @@ def ejecutar_triaje(
             texto_final = str(contenido)
 
     ruta_informe = _extraer_ruta_informe(f"{texto_herramientas}\n{texto_final}", previos)
-    if ruta_informe and not texto_final.strip():
-        texto_final = Path(ruta_informe).read_text(encoding="utf-8")
+
+    # Garantía determinista de la acción autónoma: si el modelo no invocó la herramienta de
+    # guardado, el informe se materializa aquí. Un borrador nunca puede perderse en silencio.
+    if not ruta_informe and texto_final.strip() and "No se pudo generar" not in texto_final:
+        try:
+            ruta_informe = str(_guardar_informe(f"triaje_{rama}", texto_final))
+        except OSError:
+            ruta_informe = None
+
+    # El informe guardado es la fuente de verdad: el último mensaje del modelo suele ser solo
+    # una confirmación del guardado.
+    if ruta_informe:
+        contenido = Path(ruta_informe).read_text(encoding="utf-8")
+        if len(contenido.strip()) > len(texto_final.strip()):
+            texto_final = contenido
+
     if not texto_final.strip():
         texto_final = "No se pudo generar un resumen textual del caso. Revisa la traza de Langfuse."
 

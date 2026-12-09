@@ -143,6 +143,10 @@ flowchart TD
 | `calcular_reclamacion_horas_extra` | Cálculo | Importe de horas extra con recargo de convenio e interés por mora del 10 % (art. 29.3 ET). |
 | `guardar_informe_preliminar` | **Acción autónoma** | Escribe el borrador en `informes_preliminares/EXP_<fecha>_<slug>.md` y devuelve la ruta. |
 
+> Si el modelo no invocase `guardar_informe_preliminar`, el orquestador materializa el
+> borrador con el texto final. La acción autónoma se ejecuta siempre y ningún informe se
+> pierde en silencio (garantía determinista, no dependiente del criterio del modelo).
+
 Las calculadoras son **deterministas**: evitan que el modelo haga aritmética (la principal
 fuente de errores en asistentes jurídicos) y hacen que el resultado sea reproducible y
 auditable.
