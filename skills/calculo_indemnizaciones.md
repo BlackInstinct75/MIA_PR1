@@ -24,6 +24,17 @@ Llama a `calcular_indemnizacion_despido` con:
 - `dias_por_anio` (33 para improcedente, 20 para objetivo/colectivo),
 - `limite_mensualidades` (24 o 12).
 
+## Reclamaciones de cantidad (horas extraordinarias)
+Cuando el caso sea una reclamación de horas extra o de salarios adeudados, llama a
+`calcular_reclamacion_horas_extra` con:
+- `horas`: número de horas reclamadas,
+- `valor_hora_ordinaria_eur`: salario anual bruto / horas anuales de convenio,
+- `recargo_pct`: el del convenio (50 % laborables, 75 % festivos por defecto),
+- `dias_de_retraso`: días transcurridos desde que la cantidad fue exigible.
+
+El informe debe mostrar el importe de las horas, el interés por mora y el total. Recuerda:
+la prescripción es de **1 año** (art. 59.1 ET), no de 20 días hábiles.
+
 ## Presentación del resultado
 Muestra siempre:
 - días de salario reconocidos,

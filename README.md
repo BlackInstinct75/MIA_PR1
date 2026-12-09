@@ -126,7 +126,12 @@ flowchart TD
 
 ### 3.1 Modelo de lenguaje
 - **Proveedor:** OpenRouter (`https://openrouter.ai/api/v1`).
-- **Modelo por defecto:** `openai/gpt-4o-mini`, configurable con `OPENROUTER_MODEL`.
+- **Modelo por defecto:** `anthropic/claude-haiku-5.5`, configurable con `OPENROUTER_MODEL`.
+- **Por qué este modelo:** se comparó con `openai/gpt-4o-mini` sobre los mismos casos. Haiku
+  5.5 respetó mejor las reglas críticas del dominio (no inventar plazos de caducidad cuando
+  no hay despido, cuantificar siempre con la herramienta, declarar huecos de información) a
+  un coste por token inferior. Cualquier modelo instruct con *tool calling* sirve: basta
+  cambiar la variable de entorno.
 - **Requisito:** modelo *instruct* con soporte de *tool calling* (el agente orquesta
   herramientas) y salida estructurada para el clasificador.
 - **Embeddings:** `openai/text-embedding-3-small` vía el endpoint `/embeddings` de OpenRouter,
@@ -252,7 +257,7 @@ python app.py        # http://localhost:7860
 | Variable | Obligatoria | Uso |
 |---|:---:|---|
 | `OPENROUTER_API_KEY` | ✅ | LLM y embeddings |
-| `OPENROUTER_MODEL` | — | modelo del agente (def. `openai/gpt-4o-mini`) |
+| `OPENROUTER_MODEL` | — | modelo del agente (def. `anthropic/claude-haiku-5.5`) |
 | `OPENROUTER_EMBEDDING_MODEL` | — | modelo de embeddings |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | — | trazas |
 | `LANGFUSE_HOST` | — | región de Langfuse |
@@ -316,14 +321,22 @@ invocaciones de herramientas, tokens, latencia y salida final.
 
 | Caso | Enlace a la traza |
 |---|---|
-| 1. Despido disciplinario | `[pendiente: ejecutar scripts/generar_trazas_demo]` |
-| 2. Baja médica / discriminación | `[pendiente]` |
-| 3. Despido objetivo | `[pendiente]` |
-| 4. Horas extra | `[pendiente]` |
-| 5. Fuera de ámbito | `[pendiente]` |
+| 1. Despido disciplinario sin expediente | [traza 1](https://cloud.langfuse.com/trace/e6d144bede0815ca59e965247637dd45) |
+| 2. Baja médica / posible discriminación | [traza 2](https://cloud.langfuse.com/trace/53726744ce7021f44a945712df457a5e) |
+| 3. Despido objetivo sin preaviso ni indemnización | [traza 3](https://cloud.langfuse.com/trace/09ec77627624704c873de9c49a6debc2) |
+| 4. Horas extraordinarias impagadas | [traza 4](https://cloud.langfuse.com/trace/e887142edd047f6e33fb7603b1c844e5) |
+| 5. Consulta fuera de ámbito (arrendamientos) | [traza 5](https://cloud.langfuse.com/trace/8a1de492f9609eccc1311ac042eedcf9) |
 
-> Para publicarlas: ejecuta el script, copia las URL que imprime y pégalas aquí. En Langfuse,
-> comparte la traza con enlace público (`Share → Public link`).
+En cada traza se puede ver: la clasificación previa (ámbito y urgencia), las llamadas a
+`buscar_normativa_y_criterios` con las fuentes recuperadas, las invocaciones de las
+calculadoras, los tokens, la latencia y el informe final.
+
+> **Enlaces públicos:** los enlaces anteriores apuntan al proyecto de Langfuse y requieren
+> sesión iniciada. Para la entrega, abre cada traza y usa `Share → Public link` (o el icono
+> de compartir) y sustituye la URL por la pública.
+>
+> **Regenerarlas:** `python -m scripts.generar_trazas_demo` vuelve a ejecutar los cinco casos
+> e imprime la tabla actualizada lista para pegar en esta sección.
 
 ---
 

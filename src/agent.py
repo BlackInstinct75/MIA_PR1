@@ -82,7 +82,7 @@ def _get_llm(temperature: float = 0.1) -> ChatOpenAI:
         raise ValueError("Falta OPENROUTER_API_KEY en el entorno o en el archivo .env.")
 
     return ChatOpenAI(
-        model=os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini"),
+        model=os.getenv("OPENROUTER_MODEL", "anthropic/claude-haiku-5.5"),
         api_key=api_key,
         base_url=os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
         temperature=temperature,
@@ -202,6 +202,10 @@ def calcular_plazo_dias_habiles(
     computar_agosto: bool = True,
 ) -> str:
     """Calcula la fecha límite sumando días hábiles procesales desde `fecha_inicio_iso`.
+
+    Úsala SOLO para el plazo de caducidad de 20 días hábiles de la acción de despido o
+    extinción del contrato (art. 59.3 ET / art. 103.1 LRJS). No la uses para reclamaciones
+    de cantidad (esas prescriben al año, art. 59.1 ET) ni para otras materias.
 
     Pasa la fecha del hecho TAL CUAL (p. ej. la fecha de efectos del despido). NO sumes un
     día: la herramienta ya empieza a contar al día siguiente (art. 130.2 LRJS).
@@ -441,14 +445,21 @@ Reglas obligatorias:
    criterios internos. Cita la fuente devuelta (`data/...`).
 2. Si no encuentras respaldo documental, escribe `[SIN RESPALDO EN CORPUS]` y explica qué
    falta. Nunca inventes artículos ni números de ley.
-3. Si hay fecha de hecho y un plazo relevante, usa `calcular_plazo_dias_habiles` pasando la
-   fecha del hecho TAL CUAL (sin sumarle un día: la herramienta ya empieza al día siguiente).
-   En despido, agosto cuenta (art. 43.4 LRJS): `computar_agosto=True`.
+3. PLAZOS (regla crítica): el plazo de caducidad de **20 días hábiles** existe ÚNICAMENTE
+   para impugnar un despido o una extinción del contrato. Solo en ese caso usa
+   `calcular_plazo_dias_habiles`, pasando la fecha del hecho TAL CUAL (sin sumarle un día) y
+   con `computar_agosto=True` (art. 43.4 LRJS).
+   En cualquier otro asunto NO hay plazo de caducidad: no rellenes una fecha de caducidad.
+   Las cantidades salariales prescriben al año (art. 59.1 ET) y los permisos o denegaciones
+   se rigen por sus propias reglas. Si no estás seguro, escribe "plazo a confirmar por el
+   letrado" en lugar de inventar una fecha.
    La "FECHA DEL HECHO" del mensaje del usuario es la ÚNICA fecha autoritativa: úsala aunque
    el relato diga "hoy" o "ayer". No la sustituyas por la fecha actual salvo que no se
    indique ninguna.
-4. Si se pide indemnización o reclamación económica, usa `calcular_indemnizacion_despido` o
-   `calcular_reclamacion_horas_extra`. No hagas aritmética a mano.
+4. CUANTIFICACIÓN: si el caso implica una cantidad económica (horas extraordinarias,
+   indemnización, salarios adeudados), llama obligatoriamente a
+   `calcular_reclamacion_horas_extra` o `calcular_indemnizacion_despido` e incorpora al
+   informe el importe y su desglose. No hagas aritmética a mano ni omitas la cifra.
 5. GUARDADO OBLIGATORIO: redacta el informe completo y, como paso previo a tu respuesta
    final, llama a `guardar_informe_preliminar(titulo_corto, contenido_markdown)`. No está
    permitido responder sin haber llamado antes a esa herramienta, salvo que la consulta esté

@@ -43,6 +43,20 @@ plazos y la estrategia procesal deben ser verificados por el letrado responsable
 cualquier actuación.*
 ```
 
+## Regla de plazos (crítica)
+La tabla de caducidad **solo** se rellena cuando el caso sea un **despido o extinción**
+(20 días hábiles). En reclamaciones de cantidad, jornada, permisos o cualquier otra materia,
+escribe en su lugar:
+
+> *Sin plazo de caducidad. Prescripción de la reclamación de cantidad: 1 año (art. 59.1 ET).*
+
+Nunca inventes una fecha de caducidad si no hay despido. Si dudas, deja "plazo a confirmar
+por el letrado".
+
+## Regla de cuantificación
+Si el caso implica una cantidad económica (horas extra, indemnización, salarios), el informe
+debe incluir el **importe y su desglose** calculados con la herramienta correspondiente.
+
 ## Reglas de redacción
 1. **Nunca** cites un artículo que no aparezca en el resultado de
    `buscar_normativa_y_criterios`.

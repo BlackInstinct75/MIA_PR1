@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import os
 import re
+import shutil
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -29,11 +31,21 @@ from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharac
 
 load_dotenv()
 
+logger = logging.getLogger("portam.rag")
+# Sin handler por defecto: los avisos de recuperación del índice no ensucian la consola.
+# El propio resultado de la búsqueda indica si se usó el respaldo léxico.
+logger.addHandler(logging.NullHandler())
+logger.propagate = False
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 CHROMA_DIR = BASE_DIR / ".chroma_db"
 COLLECTION_NAME = "portam_normativa_juridica"
 EXTENSIONES = {".md", ".txt"}
+
+# Cliente único por proceso: abrir varios clientes sobre el mismo índice persistente
+# provoca errores de conexión ("Could not connect to tenant default_tenant").
+_VECTORSTORE: Chroma | None = None
 
 
 def _get_embeddings() -> OpenAIEmbeddings | None:
@@ -117,8 +129,22 @@ def _hash_documentos(docs: list[Document]) -> str:
     return h.hexdigest()
 
 
+def _get_vectorstore(embeddings: OpenAIEmbeddings) -> Chroma:
+    """Devuelve el cliente Chroma del proceso (uno solo, reutilizado)."""
+    global _VECTORSTORE
+    if _VECTORSTORE is None:
+        _VECTORSTORE = Chroma(
+            collection_name=COLLECTION_NAME,
+            embedding_function=embeddings,
+            persist_directory=str(CHROMA_DIR),
+        )
+    return _VECTORSTORE
+
+
 def indexar_base_documental(forzar: bool = False) -> int:
     """Indexa data/ en ChromaDB. Devuelve el número de fragmentos activos (0 si no hay corpus)."""
+    global _VECTORSTORE
+
     docs = _cargar_documentos_base()
     if not docs:
         return 0
@@ -134,28 +160,30 @@ def indexar_base_documental(forzar: bool = False) -> int:
     hash_actual = _hash_documentos(docs)
     hash_file = CHROMA_DIR / ".corpus_hash"
 
-    if not forzar and hash_file.exists():
-        if hash_file.read_text(encoding="utf-8").strip() == hash_actual:
-            vectorstore = Chroma(
-                collection_name=COLLECTION_NAME,
-                embedding_function=embeddings,
-                persist_directory=str(CHROMA_DIR),
-            )
-            return vectorstore._collection.count()
-
-    # Reindexado limpio para evitar fragmentos obsoletos o duplicados.
-    # Se elimina la colección (no los ficheros) para no bloquear SQLite en Windows.
-    CHROMA_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        import chromadb
-
-        cliente = chromadb.PersistentClient(path=str(CHROMA_DIR))
+    if not forzar and hash_file.exists() and hash_file.read_text(encoding="utf-8").strip() == hash_actual:
         try:
-            cliente.delete_collection(COLLECTION_NAME)
+            total = _get_vectorstore(embeddings)._collection.count()
+            if total > 0:
+                return total
+            corrupto = True
+        except Exception as exc:  # noqa: BLE001 - índice ilegible: se reconstruye entero
+            logger.warning("Índice Chroma ilegible (%s); se reconstruye.", exc)
+            corrupto = True
+    else:
+        corrupto = False
+
+    # Si el índice no se puede leer, se elimina el directorio y se crea de cero. Si solo está
+    # desactualizado, basta con borrar la colección mediante el wrapper de LangChain.
+    _VECTORSTORE = None
+    if corrupto:
+        shutil.rmtree(CHROMA_DIR, ignore_errors=True)
+    CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+    if not corrupto:
+        try:
+            _get_vectorstore(embeddings).delete_collection()
         except Exception:  # noqa: BLE001 - la colección puede no existir
             pass
-    except Exception:  # noqa: BLE001 - si chromadb no coopera, se reconstruye después
-        pass
+        _VECTORSTORE = None
 
     ids = [
         hashlib.md5(
@@ -165,13 +193,24 @@ def indexar_base_documental(forzar: bool = False) -> int:
         for i, d in enumerate(docs)
     ]
 
-    Chroma.from_documents(
-        documents=docs,
-        embedding=embeddings,
-        collection_name=COLLECTION_NAME,
-        persist_directory=str(CHROMA_DIR),
-        ids=ids,
-    )
+    def _crear_indice() -> Chroma:
+        return Chroma.from_documents(
+            documents=docs,
+            embedding=embeddings,
+            collection_name=COLLECTION_NAME,
+            persist_directory=str(CHROMA_DIR),
+            ids=ids,
+        )
+
+    try:
+        _VECTORSTORE = _crear_indice()
+    except Exception as exc:  # noqa: BLE001 - índice corrupto: reconstrucción desde cero
+        logger.warning("No se pudo crear el índice (%s); se reinicia el directorio.", exc)
+        _VECTORSTORE = None
+        shutil.rmtree(CHROMA_DIR, ignore_errors=True)
+        CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+        _VECTORSTORE = _crear_indice()
+
     hash_file.write_text(hash_actual, encoding="utf-8")
     return len(docs)
 
@@ -227,11 +266,7 @@ def buscar_en_base_documental(consulta: str, k: int = 4, rama: str = "") -> str:
         if indexar_base_documental(forzar=False) == 0:
             return _busqueda_lexica_fallback(consulta, k=k, rama=rama)
 
-        vectorstore = Chroma(
-            collection_name=COLLECTION_NAME,
-            embedding_function=embeddings,
-            persist_directory=str(CHROMA_DIR),
-        )
+        vectorstore = _get_vectorstore(embeddings)
         filtro = {"rama": rama} if rama else None
         resultados = vectorstore.similarity_search(consulta, k=k, filter=filtro)
         if not resultados:
@@ -255,8 +290,12 @@ def buscar_en_base_documental(consulta: str, k: int = 4, rama: str = "") -> str:
 
         return "\n\n---\n\n".join(formateados)
     except Exception as exc:  # noqa: BLE001 - el respaldo debe ser siempre posible
+        logger.warning("Búsqueda vectorial no disponible (%s); se usa respaldo léxico.", exc)
         fallback = _busqueda_lexica_fallback(consulta, k=k, rama=rama)
-        return f"(Aviso RAG: respaldo léxico tras error '{exc}')\n\n{fallback}"
+        return (
+            "(Aviso: búsqueda vectorial no disponible; resultados de respaldo léxico.)"
+            f"\n\n{fallback}"
+        )
 
 
 def estado_indice() -> dict[str, int]:

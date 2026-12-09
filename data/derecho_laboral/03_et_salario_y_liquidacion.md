@@ -42,11 +42,12 @@ profesional de las personas trabajadoras, por medio de **grupos profesionales** 
 modificación de contrato; la movilidad a grupo superior da derecho a la retribución
 correspondiente.
 
-## Prescripción de la reclamación de cantidad
+## Artículo 59.1 ET — Prescripción de la reclamación de cantidad
 La acción para reclamar cantidades salariales prescribe **al año** desde que pudieron ser
 exigibles (art. 59.1 ET). Para las horas extraordinarias y complementos devengados
 mensualmente, el plazo se computa reclamación por reclamación, desde la fecha de cada
-nómina.
+nómina. Una reclamación de cantidad **no** tiene plazo de caducidad de 20 días hábiles: ese
+plazo solo existe para impugnar despidos y extinciones (art. 59.3 ET).
 
 ## Acumulación y procedimiento
 Las reclamaciones de cantidad se tramitan por el procedimiento ordinario de la LRJS y
