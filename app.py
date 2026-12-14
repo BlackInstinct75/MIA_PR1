@@ -19,12 +19,13 @@ load_dotenv()
 
 # Importación directa: si falta una dependencia, la app debe fallar de forma visible,
 # nunca simular un informe. Ver README §"Solución de problemas".
-from src.agent import estado_indice, ejecutar_triaje
+from src.agent import decidir_triaje, estado_indice, iniciar_triaje
 from src.rag import indexar_base_documental
 
 BASE_DIR = Path(__file__).resolve().parent
 INFORMES_DIR = BASE_DIR / "informes_preliminares"
 INFORMES_DIR.mkdir(parents=True, exist_ok=True)
+VIDEO_DEMO = BASE_DIR / "assets" / "demo_portam.mp4"
 
 
 def _estado_corpus_md() -> str:
@@ -92,15 +93,48 @@ EJEMPLOS_CASOS = [
 ]
 
 
-def analizar_caso(hechos: str, rama: str, fecha_hecho: str):
+def _resultado_ui(resultado: dict):
+    """Traduce la respuesta del agente a los componentes de Gradio."""
+    ruta = resultado.get("ruta_informe")
+    archivo_descarga = None
+    contenido = resultado.get("borrador") or ""
+
+    if ruta:
+        ruta_path = Path(ruta)
+        if ruta_path.exists():
+            archivo_descarga = str(ruta_path)
+            if not contenido:
+                contenido = ruta_path.read_text(encoding="utf-8")
+    if not contenido:
+        contenido = resultado.get("resumen", "")
+
+    if resultado.get("trace_url"):
+        traza_md = f"[Abrir traza en Langfuse]({resultado['trace_url']})"
+    elif resultado.get("pendiente"):
+        traza_md = "_La traza se publicará en Langfuse al resolver la aprobación._"
+    else:
+        traza_md = "_Trazas no configuradas (define LANGFUSE_PUBLIC_KEY y LANGFUSE_SECRET_KEY)._"
+
+    return (
+        resultado.get("sesion", ""),
+        resultado.get("resumen", ""),
+        resultado.get("alerta", ""),
+        traza_md,
+        contenido,
+        archivo_descarga,
+        gr.update(visible=bool(resultado.get("pendiente"))),
+    )
+
+
+def generar_borrador(hechos: str, rama: str, fecha_hecho: str):
     if not hechos or not hechos.strip():
-        raise gr.Error("Introduce los hechos o el resumen del caso antes de generar el informe.")
+        raise gr.Error("Introduce los hechos o el resumen del caso antes de generar el borrador.")
 
     if len(hechos.strip()) < 25:
         raise gr.Error("Describe los hechos con algo más de detalle (mínimo ~25 caracteres).")
 
     try:
-        resumen_md, ruta_informe, alerta_md, trace_url = ejecutar_triaje(
+        resultado = iniciar_triaje(
             hechos=hechos.strip(),
             rama=rama,
             fecha_hecho=(fecha_hecho or "").strip(),
@@ -111,22 +145,31 @@ def analizar_caso(hechos: str, rama: str, fecha_hecho: str):
             "Revisa OPENROUTER_API_KEY y las dependencias instaladas."
         ) from exc
 
-    contenido_informe = ""
-    archivo_descarga = None
-    if ruta_informe:
-        ruta_path = Path(ruta_informe)
-        if ruta_path.exists():
-            contenido_informe = ruta_path.read_text(encoding="utf-8")
-            archivo_descarga = str(ruta_path)
-    if not contenido_informe:
-        contenido_informe = resumen_md
+    return _resultado_ui(resultado)
 
-    if trace_url:
-        traza_md = f"[Abrir traza en Langfuse]({trace_url})"
-    else:
-        traza_md = "_Trazas no configuradas (define LANGFUSE_PUBLIC_KEY y LANGFUSE_SECRET_KEY)._"
 
-    return resumen_md, alerta_md, traza_md, contenido_informe, archivo_descarga
+def aprobar_borrador(sesion: str, _motivo: str = ""):
+    if not sesion:
+        raise gr.Error("No hay ningún borrador pendiente de aprobación.")
+    try:
+        resultado = decidir_triaje(sesion, aprobar=True)
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(
+            f"No se pudo aprobar el borrador ({type(exc).__name__}: {exc})."
+        ) from exc
+    return _resultado_ui(resultado)
+
+
+def rechazar_borrador(sesion: str, motivo: str = ""):
+    if not sesion:
+        raise gr.Error("No hay ningún borrador pendiente que rechazar.")
+    try:
+        resultado = decidir_triaje(sesion, aprobar=False, motivo=motivo or "")
+    except Exception as exc:  # noqa: BLE001
+        raise gr.Error(
+            f"No se pudo rechazar el borrador ({type(exc).__name__}: {exc})."
+        ) from exc
+    return _resultado_ui(resultado)
 
 
 def indexar(progreso=gr.Progress()):
@@ -147,13 +190,15 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=gr.them
         """
         # PORTAM & Asociados Abogados
         ### Asistente de triaje jurídico e informes preliminares
-        **RAG + Agente DeepAgents + Skills + Langfuse + Human-in-the-Loop**
+        **RAG + Agente DeepAgents + Skills + Langfuse + Human-in-the-Loop real**
 
         Introduce los hechos del caso para localizar normativa aplicable, detectar plazos
-        críticos y generar un **borrador de informe preliminar** antes del estudio jurídico
-        detallado. El agente nunca sustituye el criterio del letrado.
+        críticos y generar un **borrador de informe preliminar**. El agente **se detiene antes
+        de guardar**: el letrado revisa el borrador y lo aprueba o rechaza. Nunca sustituye el
+        criterio profesional.
         """
     )
+    sesion_state = gr.State("")
     estado_corpus = gr.Markdown(_estado_corpus_md())
     gr.Markdown(_estado_servicios_md())
 
@@ -186,7 +231,7 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=gr.them
                     components=[hechos_input, fecha_input],
                     value="Limpiar",
                 )
-                btn_analizar = gr.Button("Generar informe preliminar", variant="primary")
+                btn_generar = gr.Button("1. Preparar borrador", variant="primary")
 
             gr.Examples(
                 examples=EJEMPLOS_CASOS,
@@ -206,8 +251,9 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=gr.them
         with gr.Column(scale=1):
             alerta_output = gr.Markdown(
                 value=(
-                    "**Supervisión humana:** el agente prepara un borrador; la validación "
-                    "jurídica final corresponde siempre al letrado."
+                    "**HITL activo:** el agente prepara el borrador y se pausa antes de "
+                    "guardarlo. La validación jurídica y el visto bueno final corresponden "
+                    "siempre al letrado."
                 ),
                 label="Urgencia y revisión humana",
             )
@@ -220,6 +266,21 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=gr.them
                 label="Resumen de triaje",
             )
 
+            with gr.Group(visible=False) as aprobacion_group:
+                gr.Markdown(
+                    "### ⏸️ Aprobación humana requerida\n"
+                    "El agente ha preparado el borrador pero **no lo ha guardado**. "
+                    "Decide como letrado responsable:"
+                )
+                motivo_input = gr.Textbox(
+                    label="Motivo del rechazo (opcional)",
+                    placeholder="Ej. falta citar el convenio colectivo aplicable…",
+                    lines=2,
+                )
+                with gr.Row():
+                    btn_rechazar = gr.Button("🚫 Rechazar borrador", variant="stop")
+                    btn_aprobar = gr.Button("✅ Aprobar y guardar", variant="primary")
+
     with gr.Accordion("Ver / descargar borrador del informe preliminar (.md)", open=True):
         informe_md_output = gr.Code(
             label="Contenido del informe generado",
@@ -228,10 +289,42 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=gr.them
         )
         archivo_output = gr.File(label="Descargar informe (.md)")
 
-    btn_analizar.click(
-        fn=analizar_caso,
+    with gr.Accordion("Vídeo de demostración (≈29 s)", open=False):
+        if VIDEO_DEMO.exists():
+            gr.Video(
+                value=str(VIDEO_DEMO),
+                label="Flujo completo: preparar borrador → aprobar → guardar",
+            )
+        else:
+            gr.Markdown(
+                "_Vídeo no incluido en esta copia. Genera uno con "
+                "`python -m scripts.grabar_demo`._"
+            )
+
+    salidas_flujo = [
+        sesion_state,
+        resumen_output,
+        alerta_output,
+        traza_output,
+        informe_md_output,
+        archivo_output,
+        aprobacion_group,
+    ]
+
+    btn_generar.click(
+        fn=generar_borrador,
         inputs=[hechos_input, rama_input, fecha_input],
-        outputs=[resumen_output, alerta_output, traza_output, informe_md_output, archivo_output],
+        outputs=salidas_flujo,
+    )
+    btn_aprobar.click(
+        fn=aprobar_borrador,
+        inputs=[sesion_state, motivo_input],
+        outputs=salidas_flujo,
+    )
+    btn_rechazar.click(
+        fn=rechazar_borrador,
+        inputs=[sesion_state, motivo_input],
+        outputs=salidas_flujo,
     )
     btn_indexar.click(fn=indexar, outputs=[estado_indexado])
 

@@ -96,6 +96,22 @@ print("\n[4] Skills")
 skills = sorted((BASE_DIR / "skills").glob("*.md"))
 _check(len(skills) >= 2, "Skills cargadas", ", ".join(s.name for s in skills) or "ninguna")
 
+# 4b. Human-in-the-loop
+print("\n[4b] Aprobación humana")
+try:
+    from src.agent import INTERRUPT_ON_GUARDADO, decidir_triaje, iniciar_triaje
+
+    _check(
+        "guardar_informe_preliminar" in INTERRUPT_ON_GUARDADO,
+        "Guardado del informe protegido por HITL",
+    )
+    _check(
+        callable(iniciar_triaje) and callable(decidir_triaje),
+        "API en dos fases disponible (iniciar_triaje / decidir_triaje)",
+    )
+except Exception as exc:  # noqa: BLE001
+    _check(False, "Configuración HITL", str(exc))
+
 # 5. Festivos
 print("\n[5] Calendario de festivos")
 try:

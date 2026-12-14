@@ -23,10 +23,10 @@ dictámenes, no se dirige al cliente y no sustituye el criterio del abogado.
 
 | Entregable | Enlace |
 |---|---|
-| Repositorio | este repositorio |
-| Agente desplegado (Hugging Face Space) | `https://huggingface.co/spaces/<usuario>/portam-asistente-juridico` — *(sustituir tras el despliegue)* |
-| Vídeo de demostración | `[pendiente de enlace]` |
-| Trazas públicas de Langfuse | ver [§8.2](#82-trazas-públicas) |
+| Repositorio | https://github.com/BlackInstinct75/MIA_PR1 |
+| Agente desplegado | **pendiente de URL de Render** (ver §6.1) |
+| Vídeo de demostración | https://files.catbox.moe/c71rfi.mp4 · copia en `assets/demo_portam.mp4` |
+| Trazas públicas de Langfuse | ver [§8.3](#83-trazas-públicas) |
 
 ---
 
@@ -96,15 +96,19 @@ flowchart TD
     AG <-->|Tool 1: RAG| VDB[("ChromaDB<br/>derecho_laboral + protocolos_internos")]
     AG -->|Tool 2: cómputo de plazos| CAL["calcular_plazo_dias_habiles<br/>(festivos + regla de agosto)"]
     AG -->|Tool 3: cuantificación| IND["calcular_indemnizacion_despido<br/>calcular_reclamacion_horas_extra"]
-    AG -->|Tool 4: acción autónoma| FILE[("guardar_informe_preliminar<br/>informes_preliminares/EXP_*.md")]
+    AG -->|Tool 4: propone guardado<br/>interrupt HITL| HITL{"Aprobación humana<br/>Aprobar / Rechazar"}
+    HITL -->|Aprueba| FILE[("guardar_informe_preliminar<br/>informes_preliminares/EXP_*.md")]
+    HITL -->|Rechaza| NOFILE["Sin guardado<br/>corrección y nuevo borrador"]
 
     AG -.->|spans, tokens, latencia| LF["Langfuse<br/>observabilidad"]
-    FILE --> HITL["Revisión humana del letrado<br/>validación y estudio de fondo"]
-    HITL -->|valida / corrige| UI
+    FILE --> REV["Revisión jurídica final del letrado<br/>validación y estudio de fondo"]
+    REV -->|valida / corrige| UI
 
     style CLS fill:#e8eaf6,stroke:#3949ab
     style AG fill:#e0f2f1,stroke:#00695c
+    style HITL fill:#fff3e0,stroke:#ef6c00
     style FILE fill:#fff8e1,stroke:#f9a825
+    style NOFILE fill:#eceff1,stroke:#546e7a
     style LF fill:#fce4ec,stroke:#ad1457
 ```
 
@@ -114,11 +118,14 @@ flowchart TD
 2. El **clasificador** (`DecisionTriaje`, salida estructurada) decide ámbito y urgencia. Si
    está fuera de ámbito, se devuelve una derivación **sin** generar informe ni citar normas.
 3. El **DeepAgent** recibe los hechos, el área, la fecha y la urgencia detectada.
-4. El agente **busca** en el corpus (RAG) antes de citar, **calcula** plazos e importes con
-   herramientas deterministas y **guarda** el borrador `.md` en disco.
-5. `app.py` lee el fichero generado, lo muestra, permite descargarlo y publica el enlace a la
-   traza de Langfuse.
-6. El letrado **valida o corrige**. Nada tiene efectos jurídicos sin esa validación.
+4. El agente **busca** en el corpus (RAG) antes de citar y **calcula** plazos e importes con
+   herramientas deterministas. Al proponer el guardado, **LangGraph interrumpe la ejecución**
+   (`interrupt_on`) y deja el borrador pendiente.
+5. `app.py` muestra el borrador y habilita **Aprobar y guardar** / **Rechazar**. Todavía no se
+   ha escrito nada en disco.
+6. Si el letrado **aprueba**, se reanuda la ejecución y `guardar_informe_preliminar` escribe el
+   `.md`; si **rechaza**, no se crea ningún fichero y se devuelve el motivo.
+7. El letrado **valida o corrige**. Nada tiene efectos jurídicos sin esa validación.
 
 ---
 
@@ -146,11 +153,14 @@ flowchart TD
 | `calcular_plazo_dias_habiles` | Cálculo | Suma días hábiles procesales excluyendo sábados, domingos y **festivos nacionales**; aplica la regla de agosto del art. 43.4 LRJS (agosto hábil en despido). |
 | `calcular_indemnizacion_despido` | Cálculo | Indemnización con doble tramo de la DT 11.ª ET (45 días/año hasta 11/02/2012 y 33 días/año después), topes de 720 días y 24 mensualidades. |
 | `calcular_reclamacion_horas_extra` | Cálculo | Importe de horas extra con recargo de convenio e interés por mora del 10 % (art. 29.3 ET). |
-| `guardar_informe_preliminar` | **Acción autónoma** | Escribe el borrador en `informes_preliminares/EXP_<fecha>_<slug>.md` y devuelve la ruta. |
+| `guardar_informe_preliminar` | **Acción autónoma con HITL** | Escribe el borrador en `informes_preliminares/EXP_<fecha>_<slug>.md`, **solo después de la aprobación del letrado**. La llamada queda interrumpida por `interrupt_on`. |
 
-> Si el modelo no invocase `guardar_informe_preliminar`, el orquestador materializa el
-> borrador con el texto final. La acción autónoma se ejecuta siempre y ningún informe se
-> pierde en silencio (garantía determinista, no dependiente del criterio del modelo).
+> **Aprobación humana real:** la herramienta de guardado está configurada en
+> `interrupt_on`. La ejecución se pausa con un `interrupt` de LangGraph y el estado queda en
+> el `InMemorySaver` del agente. `app.py` muestra el borrador y reanuda con
+> `Command(resume=...)` al aprobar o rechazar. Si el modelo no llegase a invocar la
+> herramienta, el borrador final se ofrece igualmente para aprobación y solo se materializa
+> tras el visto bueno: la garantía determinista se mantiene, pero nunca sin control humano.
 
 Las calculadoras son **deterministas**: evitan que el modelo haga aritmética (la principal
 fuente de errores en asistentes jurídicos) y hacen que el resultado sea reproducible y
@@ -197,6 +207,7 @@ evitar). Son texto versionado, no código: se pueden ajustar sin tocar el agente
 | Localizar y citar normativa del corpus | ✅ | verifica vigencia |
 | Calcular plazos e indemnizaciones | ✅ (determinista) | valida festivos locales y suspensiones |
 | Clasificar ámbito y urgencia | ✅ (propone) | decide |
+| Guardar el informe en disco | ✅ (propone) | **aprueba o rechaza** |
 | Elegir la estrategia procesal | ❌ | ✅ |
 | Valorar prueba y credibilidad | ❌ | ✅ |
 | Presentar papeleta, demanda o recurso | ❌ | ✅ |
@@ -206,6 +217,23 @@ evitar). Son texto versionado, no código: se pueden ajustar sin tocar el agente
 **Escalado obligatorio** (protocolo PT-01): plazo de caducidad en curso, indicios de
 discriminación, necesidad de interpretar un convenio no indexado o documentación insuficiente.
 
+### 4.1 Aprobación real antes de guardar
+
+No es solo un aviso: el guardado está **bloqueado por diseño**.
+
+1. El agente redacta el informe y llama a `guardar_informe_preliminar`.
+2. DeepAgents/LangChain aplica `HumanInTheLoopMiddleware` por la configuración
+   `interrupt_on`; LangGraph lanza un `interrupt` y la ejecución se detiene.
+3. El estado se conserva en el `InMemorySaver` del agente, identificado por `thread_id`.
+4. La interfaz muestra el contenido exacto que se va a guardar y dos botones:
+   **Aprobar y guardar** y **Rechazar borrador** (con motivo opcional).
+5. Aprobar reanuda con `Command(resume={"decisions": [{"type": "approve"}]})` y la herramienta
+   escribe el fichero. Rechazar usa `{"type": "reject", "message": ...}` y no escribe nada.
+6. Cada decisión queda en la traza de Langfuse, junto con la clasificación y las herramientas.
+
+El test determinista `python -m scripts.autotest_hitl` comprueba con un modelo falso que no
+se escribe ningún fichero antes de aprobar, que aprobar lo guarda y que rechazar no lo guarda.
+
 El agente además está diseñado para **no** dar asesoramiento vinculante: el *system prompt* lo
 prohíbe y todo informe termina con la advertencia de revisión profesional.
 
@@ -213,8 +241,8 @@ prohíbe y todo informe termina con la advertencia de revisión profesional.
 
 ## 5. Puesta en marcha local
 
-**Requisitos:** Python **3.11 o superior** (el SDK de Langfuse y Gradio 5 no soportan
-versiones anteriores) y una clave de OpenRouter.
+**Requisitos:** Python **3.12** (versión usada en desarrollo y en el Space) y una clave de
+OpenRouter.
 
 ```bash
 git clone <repo>
@@ -239,6 +267,12 @@ Prueba las herramientas con un test determinista:
 
 ```bash
 python -m scripts.autotest_herramientas
+```
+
+Prueba el flujo de aprobación humana (tampoco consume tokens):
+
+```bash
+python -m scripts.autotest_hitl
 ```
 
 Indexa el corpus (opcional: se hace solo en la primera consulta):
@@ -266,20 +300,46 @@ python app.py        # http://localhost:7860
 
 ---
 
-## 6. Despliegue en Hugging Face Spaces
+## 6. Despliegue
 
-1. Crea un Space con **SDK: Gradio**.
-2. Sube el repositorio (el front-matter YAML de este README ya declara `sdk`, `sdk_version` y
-   `app_file`).
-3. En **Settings → Variables and secrets**, añade como *secrets*: `OPENROUTER_API_KEY`,
-   `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` y, si quieres enlaces
-   directos, `LANGFUSE_PROJECT_ID`.
-4. El Space instala `requirements.txt` y arranca `app.py` en el puerto 7860.
-5. Comprueba en el panel **"Estado del sistema"** de la interfaz que el corpus está indexado y
-   que ambos servicios aparecen en verde.
+### 6.1 Render (gratuito, opción usada)
 
-> Los informes generados se guardan en el sistema de ficheros efímero del Space: desaparecen
-> al reiniciar. Para producción habría que usar almacenamiento persistente.
+El proyecto incluye `Dockerfile`, `.dockerignore` y `render.yaml` listos para Render.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/BlackInstinct75/MIA_PR1)
+
+1. Sube el repositorio a GitHub (público o conectado a tu cuenta de Render).
+2. En [Render](https://render.com) elige **New → Blueprint** y conecta este repositorio.
+3. Render detecta `render.yaml` y crea el servicio `portam-asistente-juridico` (Docker, plan
+   free, región Frankfurt).
+4. Rellena los secretos que aparecen como `sync: false`:
+   `OPENROUTER_API_KEY`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`.
+5. Aplica el Blueprint. La primera build instala `requirements.txt` y arranca `app.py`.
+6. Comprueba `https://<servicio>.onrender.com` y el panel **"Estado del sistema"**.
+
+Notas del plan free: el servicio **se duerme tras ~15 minutos sin tráfico** (la primera visita
+tarda en despertar) y tiene **512 MB de RAM**. El filesystem es efímero: los informes y las
+aprobaciones pendientes se pierden al reiniciar.
+
+### 6.2 Hugging Face Spaces (requiere PRO)
+
+> A fecha de esta entrega, Hugging Face devuelve **402 Payment Required** al crear un Space
+> Gradio/Docker en CPU básica con una cuenta gratuita. Los Static Spaces no pueden ejecutar
+> este agente. Para usar HF hace falta el plan **PRO**.
+
+Añade `HF_TOKEN` a `.env` (token con permiso de escritura) y ejecuta:
+
+```bash
+python -m scripts.desplegar_hf --dry-run   # comprueba sin subir nada
+python -m scripts.desplegar_hf             # crea el Space y sube el proyecto
+```
+
+El script crea (o reutiliza) el Space `usuario/portam-asistente-juridico` con SDK Gradio, sube
+el repositorio excluyendo `.venv/`, `.env`, `.chroma_db/`, `.git/` e informes, configura los
+secretos y variables y devuelve la URL pública. Opciones: `--nombre otro-space`, `--privado`.
+
+El *front-matter* YAML de este README ya declara `sdk`, `sdk_version` y `app_file`, de modo que
+también se puede crear el Space manualmente y subir el repositorio.
 
 ---
 
@@ -290,10 +350,13 @@ python app.py        # http://localhost:7860
    devengo). Es la base del cómputo de plazos.
 3. Describe los hechos **sin datos personales identificativos** (usa `trabajador A`,
    `empresa B`).
-4. Pulsa **Generar informe preliminar**.
-5. Revisa el panel de **urgencia y revisión humana**, el **resumen de triaje** y el enlace a
-   la **traza de Langfuse**.
-6. Abre o descarga el **borrador `.md`** y valídalo.
+4. Pulsa **1. Preparar borrador**. El agente investiga y redacta, pero **se detiene antes de
+   guardar**.
+5. Revisa el contenido en el panel de informe, el **resumen de triaje** y el aviso de
+   **aprobación humana**.
+6. Pulsa **✅ Aprobar y guardar** si el borrador es correcto, o **🚫 Rechazar borrador**
+   indicando el motivo. Solo la aprobación escribe el `.md`.
+7. Tras aprobar, abre o descarga el fichero y consulta el enlace a la **traza de Langfuse**.
 
 ---
 
@@ -315,28 +378,49 @@ python -m scripts.generar_trazas_demo
 | 4 | Horas extraordinarias impagadas | Art. 35 ET, recargo de convenio, interés por mora, prescripción de 1 año |
 | 5 | Subida de renta en arrendamiento | **Derivación**: fuera de ámbito, no genera informe ni cita normas |
 
-### 8.2 Trazas públicas
-Cada ejecución produce una traza con: clasificación previa, búsquedas RAG (con fuentes),
-invocaciones de herramientas, tokens, latencia y salida final.
+### 8.2 Grabar el vídeo de demostración
 
-| Caso | Enlace a la traza |
+Con la app arrancada y `.env` configurado:
+
+```bash
+pip install -r requirements-dev.txt
+playwright install chromium
+python -m scripts.grabar_demo --acelerar 2
+```
+
+El script abre la interfaz, rellena un caso de despido, espera a que el borrador quede
+pendiente de aprobación, pulsa **Aprobar y guardar** y graba todo el flujo (incluido el HITL)
+en `demo_portam.mp4`. Requiere `ffmpeg` para convertir el WEBM a MP4.
+
+Vídeo ya generado: **https://files.catbox.moe/c71rfi.mp4** (copia versionada en
+`assets/demo_portam.mp4` y reproducida también dentro de la interfaz).
+
+### 8.3 Trazas públicas
+Cada ejecución produce una traza con: clasificación previa, búsquedas RAG (con fuentes),
+invocaciones de herramientas, **interrupt de aprobación y decisión del letrado** (aprobar o
+rechazar), tokens, latencia y salida final. `scripts/generar_trazas_demo` aprueba
+automáticamente para poder generar las evidencias sin interacción manual; la interfaz Gradio
+usa la aprobación real.
+
+| Caso | Enlace público a la traza |
 |---|---|
-| 1. Despido disciplinario sin expediente | [traza 1](https://cloud.langfuse.com/trace/e6d144bede0815ca59e965247637dd45) |
-| 2. Baja médica / posible discriminación | [traza 2](https://cloud.langfuse.com/trace/53726744ce7021f44a945712df457a5e) |
-| 3. Despido objetivo sin preaviso ni indemnización | [traza 3](https://cloud.langfuse.com/trace/09ec77627624704c873de9c49a6debc2) |
-| 4. Horas extraordinarias impagadas | [traza 4](https://cloud.langfuse.com/trace/e887142edd047f6e33fb7603b1c844e5) |
-| 5. Consulta fuera de ámbito (arrendamientos) | [traza 5](https://cloud.langfuse.com/trace/8a1de492f9609eccc1311ac042eedcf9) |
+| 1. Despido disciplinario sin expediente | [traza 1](https://cloud.langfuse.com/project/cmxgfkhza06road0egzzzkqh6/traces/b0daf6be5ad64dc32feba673b7f6e4fc) |
+| 2. Baja médica / posible discriminación | [traza 2](https://cloud.langfuse.com/project/cmxgfkhza06road0egzzzkqh6/traces/7d29496860d5cf2503e79b209db85876) |
+| 3. Despido objetivo sin preaviso ni indemnización | [traza 3](https://cloud.langfuse.com/project/cmxgfkhza06road0egzzzkqh6/traces/663416ca7581b09e89f0606adb99ec61) |
+| 4. Horas extraordinarias impagadas | [traza 4](https://cloud.langfuse.com/project/cmxgfkhza06road0egzzzkqh6/traces/9df86a6a741c5e18422e2d0a034ed14f) |
+| 5. Consulta fuera de ámbito (arrendamientos) | [traza 5](https://cloud.langfuse.com/project/cmxgfkhza06road0egzzzkqh6/traces/f8611694250f6699a19bb259de1852c4) |
 
 En cada traza se puede ver: la clasificación previa (ámbito y urgencia), las llamadas a
 `buscar_normativa_y_criterios` con las fuentes recuperadas, las invocaciones de las
 calculadoras, los tokens, la latencia y el informe final.
 
-> **Enlaces públicos:** los enlaces anteriores apuntan al proyecto de Langfuse y requieren
-> sesión iniciada. Para la entrega, abre cada traza y usa `Share → Public link` (o el icono
-> de compartir) y sustituye la URL por la pública.
+> **Enlaces públicos:** estas cinco trazas se han publicado con `span.set_trace_as_public()`
+> y se comprobaron sin sesión iniciada. La compartición pública depende del plan de Langfuse
+> (en Cloud no está en Hobby/Core).
 >
-> **Regenerarlas:** `python -m scripts.generar_trazas_demo` vuelve a ejecutar los cinco casos
-> e imprime la tabla actualizada lista para pegar en esta sección.
+> **Regenerarlas:** `python -m scripts.generar_trazas_demo` vuelve a ejecutar los cinco casos,
+> crea el span exterior, publica cada traza e imprime la tabla actualizada lista para pegar en
+> esta sección. Usa `--privado` para no publicarlas.
 
 ---
 
@@ -346,12 +430,13 @@ calculadoras, los tokens, la latencia y el informe final.
 |---|---|
 | **3a) Caracterización del PLN** (10 pt) | §1.1 descompone el uso del PLN en cuatro capacidades concretas (embeddings, RAG, LLM instruct, clasificador) y las conecta con el código. |
 | **3d) Utilidad, tarea y decisiones humanas** (10 pt) | §1.2 justifica la utilidad y delimita la tarea; §1.3 y §4 enumeran qué decide la persona y el escalado obligatorio. |
-| **3g) Diseño** (2 pt) | §2 (diagrama Mermaid), §3 (modelo, herramientas, datos, skills, observabilidad) y §4 (HITL). |
-| **3g) Tareas** (2 pt) | §8.1: cuatro peticiones útiles distintas resueltas, cada una con su traza en §8.2. |
-| **3g) Aplicación** (6 pt) | Interfaz Gradio (`app.py`) con panel de estado, ejemplos, descarga del informe y enlace a la traza; desplegada en Hugging Face Spaces (§6). |
+| **3g) Diseño** (2 pt) | §2 (diagrama Mermaid), §3 (modelo, herramientas, datos, skills, observabilidad) y §4 (HITL real con `interrupt_on`, checkpointer y `Command(resume=...)`). |
+| **3g) Tareas** (2 pt) | §8.1: cuatro peticiones útiles distintas resueltas, cada una con su traza en §8.3. |
+| **3g) Aplicación** (6 pt) | Interfaz Gradio (`app.py`) con panel de estado, ejemplos, aprobación/rechazo humano, descarga del informe y enlace a la traza; desplegada en Render (§6). |
 
 **Trazabilidad de la evaluación:** `scripts/autotest_herramientas.py` comprueba de forma
-determinista los cálculos (plazos, indemnizaciones, horas extra) y
+determinista los cálculos (plazos, indemnizaciones, horas extra), `scripts/autotest_hitl.py`
+verifica el flujo pendiente → aprobar/rechazar sin escribir antes de tiempo y
 `scripts/verificar_sistema.py` comprueba dependencias, corpus, skills y credenciales.
 
 ---
@@ -364,6 +449,9 @@ determinista los cálculos (plazos, indemnizaciones, horas extra) y
 - **Festivos:** solo nacionales. Los autonómicos y locales se añaden manualmente.
 - **Sin memoria entre consultas:** cada ejecución es independiente. El siguiente paso natural
   es persistir expedientes y permitir consultas de seguimiento.
+- **Aprobaciones en memoria:** el checkpointer es `InMemorySaver`; si el Space se reinicia
+  mientras hay un borrador pendiente, esa aprobación se pierde y hay que regenerarlo. Para
+  producción se sustituiría por un checkpointer persistente (SQLite/Postgres).
 - **Almacenamiento efímero** en el Space.
 - **Evaluación cualitativa:** falta un conjunto de casos con respuesta de referencia para medir
   precisión de recuperación y de citas (RAGAS o similar).
@@ -386,9 +474,15 @@ MIA_PR1/
 ├── scripts/
 │   ├── verificar_sistema.py      # Comprobación de entorno
 │   ├── autotest_herramientas.py  # Test determinista de cálculos
-│   └── generar_trazas_demo.py    # Genera las evidencias de Langfuse
+│   ├── autotest_hitl.py          # Test determinista de aprobación/rechazo
+│   ├── generar_trazas_demo.py    # Genera las evidencias de Langfuse
+│   ├── desplegar_hf.py           # Crea el Space y configura secretos
+│   └── grabar_demo.py            # Graba la demo real con Playwright
 ├── informes_preliminares/        # Salida del agente (no versionada)
+├── Dockerfile                    # Imagen de producción (Render/HF Docker)
+├── render.yaml                   # Blueprint del servicio en Render
 ├── requirements.txt
+├── requirements-dev.txt          # Playwright, solo para grabar el vídeo
 └── .env.example
 ```
 
@@ -403,7 +497,9 @@ MIA_PR1/
 | RAG responde "respaldo léxico" | Sin clave de embeddings o fallo del vector store | Revisa `OPENROUTER_API_KEY` y la cuota; el fallback léxico mantiene la app operativa |
 | No aparece el enlace a la traza | Langfuse sin configurar | Define `LANGFUSE_PUBLIC_KEY` y `LANGFUSE_SECRET_KEY` |
 | `ModuleNotFoundError` al arrancar | Dependencias desactualizadas | `pip install -r requirements.txt` |
-| El agente no guarda informe | El modelo no llamó a la herramienta | Revisa la traza y el *system prompt*; el panel de urgencia lo advierte |
+| El agente no guarda informe | No se ha aprobado el borrador | Pulsa **Aprobar y guardar**; sin aprobación no se escribe nada (HITL) |
+| "No hay ningún borrador pendiente" | Sesión caducada o reinicio del Space | Vuelve a generar el borrador; el checkpointer es en memoria |
+| Error al aprobar (`GraphRecursionError`, thread_id…) | Estado de LangGraph perdido o agente recreado | Reinicia la app y regenera el borrador; no reconstruyas el agente entre fases |
 
 ---
 

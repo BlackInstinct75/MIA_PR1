@@ -31,6 +31,8 @@ from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from src.rag import buscar_en_base_documental, estado_indice
@@ -48,6 +50,26 @@ SKILLS_DIR = BASE_DIR / "skills"
 FESTIVOS_PATH = BASE_DIR / "data" / "festivos" / "festivos_nacionales.json"
 
 FECHA_REFORMA_2012 = date(2012, 2, 12)
+
+# El agente se construye una sola vez por proceso para que el checkpointer en memoria
+# conserve el estado de las ejecuciones pausadas esperando aprobación humana.
+_AGENTE_SINGLETON = None
+
+# Casos pausados a la espera de la decisión del letrado: {sesion: estado_pendiente}.
+# Se limita el tamaño para que un Space de larga vida no acumule memoria sin control.
+_PENDIENTES: dict[str, dict] = {}
+_MAX_PENDIENTES = 100
+
+# El guardado del informe es la acción sensible: se pausa y exige aprobación explícita.
+INTERRUPT_ON_GUARDADO = {
+    "guardar_informe_preliminar": {
+        "allowed_decisions": ["approve", "reject"],
+        "description": (
+            "Borrador de informe preliminar pendiente de revisión. El letrado debe aprobar "
+            "su contenido antes de que se escriba en disco."
+        ),
+    }
+}
 
 
 # ---------------------------------------------------------------------------
@@ -140,6 +162,8 @@ def _trace_id_actual(handler) -> str:
 
 
 def _flush_langfuse() -> None:
+    if not (os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")):
+        return
     try:
         from langfuse import get_client
 
@@ -432,6 +456,10 @@ def _clasificar_consulta(
 # Agente
 # ---------------------------------------------------------------------------
 def _construir_agente():
+    global _AGENTE_SINGLETON
+    if _AGENTE_SINGLETON is not None:
+        return _AGENTE_SINGLETON
+
     skills_txt = _cargar_skills_texto()
     system_prompt = f"""
 Eres el asistente de triaje jurídico e informes preliminares de PORTAM & Asociados Abogados.
@@ -460,10 +488,12 @@ Reglas obligatorias:
    indemnización, salarios adeudados), llama obligatoriamente a
    `calcular_reclamacion_horas_extra` o `calcular_indemnizacion_despido` e incorpora al
    informe el importe y su desglose. No hagas aritmética a mano ni omitas la cifra.
-5. GUARDADO OBLIGATORIO: redacta el informe completo y, como paso previo a tu respuesta
-   final, llama a `guardar_informe_preliminar(titulo_corto, contenido_markdown)`. No está
-   permitido responder sin haber llamado antes a esa herramienta, salvo que la consulta esté
-   fuera de ámbito.
+5. GUARDADO CON APROBACIÓN HUMANA: redacta el informe completo y, como paso previo a tu
+   respuesta final, llama a `guardar_informe_preliminar(titulo_corto, contenido_markdown)`.
+   Esa llamada se PAUSARÁ para que el letrado apruebe o rechace el borrador. No está permitido
+   responder sin haberla invocado antes, salvo que la consulta esté fuera de ámbito.
+   Si el letrado rechaza la acción, acepta la decisión y no vuelvas a llamar a la herramienta
+   salvo que te pida explícitamente una corrección.
 6. PROHIBIDO usar `write_file`, `edit_file` o cualquier herramienta de sistema de ficheros
    para el informe: la única vía válida de guardado es `guardar_informe_preliminar`. Si usas
    `write_file`, el informe NO queda registrado y la tarea se considera fallida.
@@ -477,11 +507,21 @@ plazos, riesgos, próximos pasos y control humano.
     if skills_txt:
         system_prompt += f"\n\nSkills del despacho (aplicar cuando proceda):\n{skills_txt}"
 
-    return create_deep_agent(
+    _AGENTE_SINGLETON = create_deep_agent(
         model=_get_llm(temperature=0.1),
         tools=HERRAMIENTAS,
         system_prompt=system_prompt,
+        interrupt_on=INTERRUPT_ON_GUARDADO,
+        checkpointer=InMemorySaver(),
     )
+    return _AGENTE_SINGLETON
+
+
+def reiniciar_agente() -> None:
+    """Descarta el agente y su checkpointer. Útil en tests y tras cambiar de modelo."""
+    global _AGENTE_SINGLETON
+    _AGENTE_SINGLETON = None
+    _PENDIENTES.clear()
 
 
 def _instantanea_informes() -> set[Path]:
@@ -504,29 +544,163 @@ def _extraer_ruta_informe(texto: str, previos: set[Path]) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Punto de entrada
+# Punto de entrada en dos fases: borrador → aprobación humana → guardado
 # ---------------------------------------------------------------------------
-def ejecutar_triaje(
-    hechos: str, rama: str = "Derecho Laboral", fecha_hecho: str = ""
-) -> tuple[str, str | None, str, str]:
-    """Ejecuta el triaje completo.
-
-    Returns:
-        (resumen_markdown, ruta_informe_o_None, alerta_humana_markdown, url_traza_o_"").
-    """
-    handler = _get_langfuse_handler()
-    callbacks = [handler] if handler else []
-    sesion = f"caso-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
-
-    config = {
+def _config_ejecucion(sesion: str, callbacks: list, rama: str) -> dict:
+    return {
         "callbacks": callbacks,
         "run_name": "triaje_juridico",
+        "configurable": {"thread_id": sesion},
         "metadata": {
             "langfuse_session_id": sesion,
             "langfuse_user_id": "letrado_portam",
             "langfuse_tags": ["triaje", "informe_preliminar", rama],
         },
     }
+
+
+def _contenido_a_texto(contenido) -> str:
+    if isinstance(contenido, list):
+        return " ".join(
+            bloque.get("text", "") if isinstance(bloque, dict) else str(bloque)
+            for bloque in contenido
+        )
+    return str(contenido or "")
+
+
+def _desempaquetar(resultado) -> tuple[dict, tuple]:
+    """Normaliza la salida de LangGraph (dict v1 o GraphOutput v2)."""
+    if hasattr(resultado, "value"):
+        return resultado.value, tuple(getattr(resultado, "interrupts", ()) or ())
+    if isinstance(resultado, dict):
+        return resultado, tuple(resultado.get("__interrupt__", ()) or ())
+    return {}, ()
+
+
+def _textos_del_estado(estado: dict) -> tuple[str, str]:
+    """Devuelve (texto final del modelo, texto concatenado de mensajes de herramienta)."""
+    mensajes = estado.get("messages", []) if isinstance(estado, dict) else []
+    texto_final = ""
+    texto_herramientas = ""
+    for msg in mensajes:
+        contenido = _contenido_a_texto(getattr(msg, "content", ""))
+        tipo = getattr(msg, "type", "")
+        if tipo == "tool":
+            texto_herramientas += f"\n{contenido}"
+        elif tipo == "ai" and contenido:
+            texto_final = contenido
+    return texto_final, texto_herramientas
+
+
+def _solicitud_aprobacion(interrupts: tuple) -> dict | None:
+    """Extrae del primer interrupt la acción que espera decisión humana."""
+    if not interrupts:
+        return None
+
+    interrupt = interrupts[0]
+    valor = getattr(interrupt, "value", None)
+    if valor is None and isinstance(interrupt, dict):
+        valor = interrupt.get("value", interrupt)
+    if not isinstance(valor, dict):
+        return None
+
+    acciones = list(valor.get("action_requests", []) or [])
+    borrador = ""
+    titulo = ""
+    for accion in acciones:
+        if accion.get("name") != "guardar_informe_preliminar":
+            continue
+        args = accion.get("args", {}) or {}
+        borrador = str(args.get("contenido_markdown", "") or "")
+        titulo = str(args.get("titulo_corto", "") or "")
+    return {"acciones": acciones, "borrador": borrador, "titulo": titulo}
+
+
+def _respuesta(
+    *,
+    sesion: str = "",
+    pendiente: bool = False,
+    resumen: str = "",
+    ruta_informe: str | None = None,
+    alerta: str = "",
+    trace_url: str = "",
+    borrador: str = "",
+    titulo: str = "",
+) -> dict:
+    return {
+        "sesion": sesion,
+        "pendiente": pendiente,
+        "resumen": resumen,
+        "ruta_informe": ruta_informe,
+        "alerta": alerta,
+        "trace_url": trace_url,
+        "borrador": borrador,
+        "titulo": titulo,
+    }
+
+
+def _guardar_pendiente(sesion: str, datos: dict) -> None:
+    if len(_PENDIENTES) >= _MAX_PENDIENTES:
+        _PENDIENTES.pop(next(iter(_PENDIENTES)), None)
+    _PENDIENTES[sesion] = datos
+
+
+def _icono_urgencia(decision: DecisionTriaje) -> str:
+    return {"alta": "🔴 ALTA", "media": "🟡 MEDIA", "baja": "🟢 BAJA"}[decision.urgencia]
+
+
+def _alerta_pendiente(decision: DecisionTriaje, borrador: str) -> str:
+    return (
+        f"**Urgencia estimada:** {_icono_urgencia(decision)} — {decision.motivo}\n\n"
+        "⏸️ **HITL activo: pendiente de aprobación humana.** Se ha preparado un borrador de "
+        f"{len(borrador)} caracteres, pero **todavía no se ha escrito en disco**. Revisa el "
+        "contenido y pulsa **Aprobar y guardar** o **Rechazar**. La traza de Langfuse se "
+        "publicará al resolver la decisión.\n\n"
+        "**El agente no actúa solo en el guardado:** es una acción sensible y requiere tu visto "
+        "bueno explícito."
+    )
+
+
+def _alerta_final(
+    decision: DecisionTriaje,
+    ruta_informe: str | None,
+    *,
+    aprobado: bool,
+    motivo: str = "",
+) -> str:
+    if aprobado:
+        estado = (
+            f"✅ **Aprobado por el letrado.** Borrador guardado en `{Path(ruta_informe).name}`."
+            if ruta_informe
+            else "✅ **Aprobado por el letrado**, pero no se pudo escribir el fichero. "
+            "Revisa los permisos de `informes_preliminares/`."
+        )
+    else:
+        estado = "🚫 **Rechazado por el letrado.** No se ha guardado ningún fichero."
+        if motivo.strip():
+            estado += f" Motivo: {motivo.strip()}"
+
+    return (
+        f"**Urgencia estimada:** {_icono_urgencia(decision)} — {decision.motivo}\n\n"
+        f"{estado}\n\n"
+        "**Revisión humana obligatoria:** el informe es un borrador de apoyo. El abogado debe "
+        "verificar la vigencia de la normativa, el cómputo exacto de los plazos y la estrategia "
+        "jurídica antes de cualquier actuación."
+    )
+
+
+def iniciar_triaje(
+    hechos: str, rama: str = "Derecho Laboral", fecha_hecho: str = ""
+) -> dict:
+    """Fase 1: clasifica, ejecuta el agente y deja el borrador pendiente de aprobación.
+
+    El guardado del informe se interrumpe mediante HITL (LangGraph/DeepAgents): no se
+    escribe nada en disco hasta que se llame a `decidir_triaje(..., aprobar=True)`.
+    """
+    handler = _get_langfuse_handler()
+    callbacks = [handler] if handler else []
+    sesion = f"caso-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}"
+    config = _config_ejecucion(sesion, callbacks, rama)
 
     decision = _clasificar_consulta(hechos, rama, fecha_hecho, callbacks)
 
@@ -542,9 +716,12 @@ def ejecutar_triaje(
             "No se ha generado borrador normativo para evitar citas sin respaldo documental. "
             "Revisa el caso manualmente o incorpora la normativa correspondiente a `data/`."
         )
-        url = _url_traza(_trace_id_actual(handler))
         _flush_langfuse()
-        return resumen, None, alerta, url
+        return _respuesta(
+            resumen=resumen,
+            alerta=alerta,
+            trace_url=_url_traza(_trace_id_actual(handler)),
+        )
 
     mensaje_usuario = (
         f"Área solicitada: {rama}\n"
@@ -562,68 +739,210 @@ def ejecutar_triaje(
         )
     except Exception as exc:  # noqa: BLE001 - devolver error legible en la interfaz
         _flush_langfuse()
-        return (
-            f"### No se pudo completar el triaje\n\n`{type(exc).__name__}: {exc}`\n\n"
-            "Revisa la configuración (OPENROUTER_API_KEY, dependencias) y vuelve a intentarlo.",
-            None,
-            "**Incidencia técnica:** no se ha generado ningún borrador. Revisión humana requerida.",
-            _url_traza(_trace_id_actual(handler)),
+        return _respuesta(
+            resumen=(
+                f"### No se pudo completar el triaje\n\n`{type(exc).__name__}: {exc}`\n\n"
+                "Revisa la configuración (OPENROUTER_API_KEY, dependencias) y vuelve a "
+                "intentarlo."
+            ),
+            alerta=(
+                "**Incidencia técnica:** no se ha generado ningún borrador. "
+                "Revisión humana requerida."
+            ),
+            trace_url=_url_traza(_trace_id_actual(handler)),
         )
 
-    mensajes = resultado.get("messages", []) if isinstance(resultado, dict) else []
+    estado, interrupts = _desempaquetar(resultado)
+    solicitud = _solicitud_aprobacion(interrupts)
+    texto_final, texto_herramientas = _textos_del_estado(estado)
+
+    # Salvaguarda: si por alguna razón el guardado no se interrumpió y ya existe un fichero
+    # nuevo, se devuelve como guardado para no ocultar lo ocurrido.
+    ruta_inesperada = _extraer_ruta_informe(f"{texto_herramientas}\n{texto_final}", previos)
+    if solicitud is None and ruta_inesperada:
+        _PENDIENTES.pop(sesion, None)
+        contenido = Path(ruta_inesperada).read_text(encoding="utf-8")
+        return _respuesta(
+            resumen=contenido,
+            ruta_informe=ruta_inesperada,
+            alerta=_alerta_final(decision, ruta_inesperada, aprobado=True),
+            trace_url=_url_traza(_trace_id_actual(handler)),
+            borrador=contenido,
+        )
+
+    if solicitud is None:
+        # El modelo no llegó a invocar la herramienta de guardado: el texto final se ofrece
+        # igualmente como borrador editable, pero tampoco se guarda sin aprobación.
+        borrador = texto_final.strip()
+        if not borrador:
+            _flush_langfuse()
+            return _respuesta(
+                resumen=(
+                    "### No se pudo generar un borrador\n\n"
+                    "El agente terminó sin producir contenido. Revisa la traza de Langfuse."
+                ),
+                alerta="**Incidencia:** no hay borrador que aprobar. Revisión humana requerida.",
+                trace_url=_url_traza(_trace_id_actual(handler)),
+            )
+        solicitud = {"acciones": [], "borrador": borrador, "titulo": f"triaje_{rama}"}
+
+    _guardar_pendiente(
+        sesion,
+        {
+            "decision": decision,
+            "borrador": solicitud["borrador"],
+            "titulo": solicitud["titulo"] or f"triaje_{rama}",
+            "acciones": solicitud["acciones"],
+            "previos": previos,
+            "handler": handler,
+            "rama": rama,
+            "texto_final": texto_final,
+        },
+    )
+
+    return _respuesta(
+        sesion=sesion,
+        pendiente=True,
+        resumen=(
+            "### Borrador preparado — pendiente de aprobación\n\n"
+            "Revisa el contenido en el panel inferior. **No se ha guardado nada todavía.**"
+        ),
+        alerta=_alerta_pendiente(decision, solicitud["borrador"]),
+        borrador=solicitud["borrador"],
+        titulo=solicitud["titulo"] or f"triaje_{rama}",
+    )
+
+
+def decidir_triaje(sesion: str, aprobar: bool, motivo: str = "") -> dict:
+    """Fase 2: el letrado aprueba o rechaza el borrador.
+
+    Aprobar reanuda la ejecución interrumpida y ejecuta el guardado. Rechazar devuelve la
+    decisión al agente sin escribir ningún informe.
+    """
+    pendiente = _PENDIENTES.get(sesion)
+    if pendiente is None:
+        return _respuesta(
+            resumen=(
+                "### No hay ningún borrador pendiente\n\n"
+                "La sesión ha caducado o ya se resolvió. Vuelve a generar el borrador."
+            ),
+            alerta="**Aviso:** decisión sin efecto; no se ha guardado nada.",
+        )
+
+    decision: DecisionTriaje = pendiente["decision"]
+    acciones = pendiente.get("acciones", []) or []
+    handler = pendiente.get("handler")
+    callbacks = [handler] if handler else []
+    config = _config_ejecucion(sesion, callbacks, pendiente["rama"])
+
     texto_final = ""
     texto_herramientas = ""
-    for msg in mensajes:
-        contenido = getattr(msg, "content", "")
-        if isinstance(contenido, list):
-            contenido = " ".join(
-                bloque.get("text", "") if isinstance(bloque, dict) else str(bloque)
-                for bloque in contenido
+
+    if acciones:
+        decisiones = [
+            (
+                {"type": "approve"}
+                if aprobar
+                else {
+                    "type": "reject",
+                    "message": motivo.strip()
+                    or "El letrado rechaza el borrador y no autoriza su guardado.",
+                }
             )
-        tipo = getattr(msg, "type", "")
-        if tipo == "tool":
-            texto_herramientas += f"\n{contenido}"
-        elif tipo == "ai" and contenido:
-            texto_final = str(contenido)
-
-    ruta_informe = _extraer_ruta_informe(f"{texto_herramientas}\n{texto_final}", previos)
-
-    # Garantía determinista de la acción autónoma: si el modelo no invocó la herramienta de
-    # guardado, el informe se materializa aquí. Un borrador nunca puede perderse en silencio.
-    if not ruta_informe and texto_final.strip() and "No se pudo generar" not in texto_final:
+            for _ in acciones
+        ]
         try:
-            ruta_informe = str(_guardar_informe(f"triaje_{rama}", texto_final))
+            agente = _construir_agente()
+            resultado = agente.invoke(
+                Command(resume={"decisions": decisiones}), config=config
+            )
+        except Exception as exc:  # noqa: BLE001 - devolver error legible y permitir reintento
+            _flush_langfuse()
+            return _respuesta(
+                sesion=sesion,
+                pendiente=True,
+                resumen=(
+                    f"### No se pudo resolver la aprobación\n\n`{type(exc).__name__}: {exc}`\n\n"
+                    "El borrador sigue pendiente. Vuelve a intentarlo."
+                ),
+                alerta="**Incidencia técnica:** no se ha guardado nada.",
+                borrador=pendiente["borrador"],
+                titulo=pendiente["titulo"],
+                trace_url=_url_traza(_trace_id_actual(handler)),
+            )
+        estado, _ = _desempaquetar(resultado)
+        texto_final, texto_herramientas = _textos_del_estado(estado)
+
+    _PENDIENTES.pop(sesion, None)
+
+    if not aprobar:
+        _flush_langfuse()
+        return _respuesta(
+            resumen=(
+                "### Borrador rechazado\n\n"
+                + (motivo.strip() or "No se ha autorizado el guardado.")
+                + "\n\nNo se ha creado ningún fichero. Puedes corregir los hechos y generar un "
+                "nuevo borrador."
+            ),
+            alerta=_alerta_final(decision, None, aprobado=False, motivo=motivo),
+            trace_url=_url_traza(_trace_id_actual(handler)),
+        )
+
+    ruta_informe = _extraer_ruta_informe(
+        f"{texto_herramientas}\n{texto_final}", pendiente["previos"]
+    )
+
+    # Si el modelo no ejecutó la herramienta (o no llegó a invocarla), el borrador aprobado
+    # se materializa aquí. La garantía determinista se mantiene, pero solo tras el visto bueno.
+    if not ruta_informe and pendiente["borrador"].strip():
+        try:
+            ruta_informe = str(
+                _guardar_informe(pendiente["titulo"], pendiente["borrador"])
+            )
         except OSError:
             ruta_informe = None
 
-    # El informe guardado es la fuente de verdad: el último mensaje del modelo suele ser solo
-    # una confirmación del guardado.
     if ruta_informe:
         contenido = Path(ruta_informe).read_text(encoding="utf-8")
         if len(contenido.strip()) > len(texto_final.strip()):
             texto_final = contenido
 
     if not texto_final.strip():
-        texto_final = "No se pudo generar un resumen textual del caso. Revisa la traza de Langfuse."
+        texto_final = pendiente["borrador"] or (
+            "No se pudo generar un resumen textual del caso. Revisa la traza de Langfuse."
+        )
 
-    icono = {"alta": "🔴 ALTA", "media": "🟡 MEDIA", "baja": "🟢 BAJA"}[decision.urgencia]
-    estado_informe = (
-        f"Borrador guardado en `{Path(ruta_informe).name}`."
-        if ruta_informe
-        else "**No se ha guardado borrador**: revisa la ejecución en Langfuse."
-    )
-    alerta_humana = (
-        f"**Urgencia estimada:** {icono} — {decision.motivo}\n\n"
-        f"{estado_informe}\n\n"
-        "**Revisión humana obligatoria:** el informe es un borrador de apoyo. El abogado debe "
-        "verificar la vigencia de la normativa, el cómputo exacto de los plazos y la estrategia "
-        "jurídica antes de cualquier actuación."
-    )
-
-    trace_url = _url_traza(_trace_id_actual(handler))
     _flush_langfuse()
+    return _respuesta(
+        resumen=texto_final,
+        ruta_informe=ruta_informe,
+        alerta=_alerta_final(decision, ruta_informe, aprobado=True),
+        trace_url=_url_traza(_trace_id_actual(handler)),
+        borrador=texto_final,
+    )
 
-    return texto_final, ruta_informe, alerta_humana, trace_url
+
+def ejecutar_triaje(
+    hechos: str, rama: str = "Derecho Laboral", fecha_hecho: str = ""
+) -> tuple[str, str | None, str, str]:
+    """Ejecuta el flujo completo aprobando automáticamente (CLI, tests y demos).
+
+    La interfaz Gradio NO usa esta función: llama a `iniciar_triaje` y espera la decisión
+    real del letrado mediante `decidir_triaje`.
+
+    Returns:
+        (resumen_markdown, ruta_informe_o_None, alerta_humana_markdown, url_traza_o_"").
+    """
+    inicio = iniciar_triaje(hechos, rama, fecha_hecho)
+    if not inicio["pendiente"]:
+        return (
+            inicio["resumen"],
+            inicio["ruta_informe"],
+            inicio["alerta"],
+            inicio["trace_url"],
+        )
+    fin = decidir_triaje(inicio["sesion"], aprobar=True)
+    return fin["resumen"], fin["ruta_informe"], fin["alerta"], fin["trace_url"]
 
 
 if __name__ == "__main__":

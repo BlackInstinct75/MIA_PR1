@@ -1,7 +1,7 @@
 # Secretos
 .env
 .env.*
-!.env.example
+.env.example
 
 # Entornos virtuales
 .venv/
@@ -22,6 +22,11 @@ __pycache__/
 # Informes generados por el agente (no versionar datos de casos)
 informes_preliminares/*.md
 !informes_preliminares/.gitkeep
+
+# Vídeo de demostración generado localmente
+/demo_portam.mp4
+*.webm
+!assets/demo_portam.mp4
 
 # Sistema
 .DS_Store

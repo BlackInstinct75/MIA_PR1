@@ -13,6 +13,7 @@ cada traza para copiarla en el README.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from datetime import date, timedelta
@@ -78,9 +79,45 @@ CASOS = [
 ]
 
 
+def _ejecutar_caso(
+    titulo: str, hechos: str, rama: str, fecha: str, publicar: bool
+) -> tuple[str, str | None, str]:
+    """Ejecuta un caso y, si Langfuse está configurado, envuelve la traza completa.
+
+    El span exterior agrupa clasificación, agente, interrupt HITL y aprobación. Al hacerlo
+    público, el enlace funciona sin iniciar sesión.
+    """
+    if not (os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")):
+        resumen, ruta, _alerta, traza = ejecutar_triaje(hechos, rama, fecha)
+        return resumen, ruta, traza
+
+    from langfuse import get_client
+
+    cliente = get_client()
+    with cliente.start_as_current_observation(
+        as_type="span", name=f"demo · {titulo}"
+    ) as span:
+        resumen, ruta, _alerta, traza = ejecutar_triaje(hechos, rama, fecha)
+        trace_id = cliente.get_current_trace_id()
+        if trace_id:
+            if publicar:
+                try:
+                    span.set_trace_as_public()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"  [AVISO] No se pudo hacer pública la traza: {exc}")
+            traza = cliente.get_trace_url(trace_id=trace_id)
+    cliente.flush()
+    return resumen, ruta, traza
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Genera las trazas de demostración.")
     parser.add_argument("--solo", type=int, default=0, help="Ejecutar solo el caso N (1-5).")
+    parser.add_argument(
+        "--privado",
+        action="store_true",
+        help="No publicar las trazas (por defecto se comparten públicamente).",
+    )
     args = parser.parse_args()
 
     seleccion = [c for i, c in enumerate(CASOS, start=1) if not args.solo or i == args.solo]
@@ -93,7 +130,9 @@ def main() -> None:
         print(titulo)
         print("=" * 78)
         try:
-            resumen, ruta, alerta, traza = ejecutar_triaje(hechos, rama, fecha)
+            resumen, ruta, traza = _ejecutar_caso(
+                titulo, hechos, rama, fecha, publicar=not args.privado
+            )
         except Exception as exc:  # noqa: BLE001
             print(f"  [ERROR] {type(exc).__name__}: {exc}\n")
             evidencias.append((titulo, None, ""))
