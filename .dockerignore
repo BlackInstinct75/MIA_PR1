@@ -3,7 +3,7 @@
 venv
 .env
 .env.*
-!.env.example
+env.example
 .chroma_db
 informes_preliminares/*.md
 demo_portam.mp4

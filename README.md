@@ -254,7 +254,7 @@ python -m venv .venv
 source .venv/bin/activate
 
 pip install -r requirements.txt
-cp .env.example .env      # rellena OPENROUTER_API_KEY y las claves de Langfuse
+cp env.example .env       # rellena OPENROUTER_API_KEY y las claves de Langfuse
 ```
 
 Verifica el entorno (no consume tokens):
@@ -483,7 +483,7 @@ MIA_PR1/
 ├── render.yaml                   # Blueprint del servicio en Render
 ├── requirements.txt
 ├── requirements-dev.txt          # Playwright, solo para grabar el vídeo
-└── .env.example
+└── env.example
 ```
 
 ---
@@ -492,7 +492,7 @@ MIA_PR1/
 
 | Síntoma | Causa probable | Solución |
 |---|---|---|
-| `Falta OPENROUTER_API_KEY` | `.env` ausente o vacío | Copia `.env.example` y rellena la clave |
+| `Falta OPENROUTER_API_KEY` | `.env` ausente o vacío | Copia `env.example` y rellena la clave |
 | El panel dice "índice pendiente" | Corpus sin indexar | Pulsa **Reindexar corpus** o `python -m src.rag --forzar` |
 | RAG responde "respaldo léxico" | Sin clave de embeddings o fallo del vector store | Revisa `OPENROUTER_API_KEY` y la cuota; el fallback léxico mantiene la app operativa |
 | No aparece el enlace a la traza | Langfuse sin configurar | Define `LANGFUSE_PUBLIC_KEY` y `LANGFUSE_SECRET_KEY` |
