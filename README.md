@@ -25,7 +25,7 @@ dictámenes, no se dirige al cliente y no sustituye el criterio del abogado.
 |---|---|
 | Repositorio | https://github.com/BlackInstinct75/MIA_PR1 |
 | Agente desplegado | https://portam-asistente-juridico.onrender.com |
-| Vídeo de demostración | https://files.catbox.moe/c71rfi.mp4 · copia en `assets/demo_portam.mp4` |
+| Vídeo de demostración | `assets/demo_portam.mp4` (incluido en el repositorio) · [ver en línea](https://files.catbox.moe/c71rfi.mp4) |
 | Trazas públicas de Langfuse | ver [§8.3](#83-trazas-públicas) |
 
 ---
@@ -292,10 +292,12 @@ python app.py        # http://localhost:7860
 |---|:---:|---|
 | `OPENROUTER_API_KEY` | ✅ | LLM y embeddings |
 | `OPENROUTER_MODEL` | — | modelo del agente (def. `anthropic/claude-haiku-5.5`) |
+| `OPENROUTER_BASE_URL` | — | endpoint compatible con OpenAI (def. `https://openrouter.ai/api/v1`) |
 | `OPENROUTER_EMBEDDING_MODEL` | — | modelo de embeddings |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | — | trazas |
 | `LANGFUSE_HOST` | — | región de Langfuse |
 | `LANGFUSE_PROJECT_ID` | — | enlaces directos a la traza en la UI |
+| `HF_TOKEN` | — | solo para `scripts/desplegar_hf.py` (HF opcional) |
 | `PORT` | — | puerto de Gradio (def. 7860) |
 
 ---
@@ -354,13 +356,13 @@ también se puede crear el Space manualmente y subir el repositorio.
    devengo). Es la base del cómputo de plazos.
 3. Describe los hechos **sin datos personales identificativos** (usa `trabajador A`,
    `empresa B`).
-4. Pulsa **1. Preparar borrador**. El agente investiga y redacta, pero **se detiene antes de
+4. Pulsa **Preparar borrador**. El agente investiga y redacta, pero **se detiene antes de
    guardar**.
 5. Revisa el contenido en el panel de informe, el **resumen de triaje** y el aviso de
    **aprobación humana**.
-6. Pulsa **✅ Aprobar y guardar** si el borrador es correcto, o **🚫 Rechazar borrador**
+6. Pulsa **Aprobar y guardar** si el borrador es correcto, o **Rechazar borrador**
    indicando el motivo. Solo la aprobación escribe el `.md`.
-7. Tras aprobar, abre o descarga el fichero y consulta el enlace a la **traza de Langfuse**.
+7. Tras aprobar, descarga el fichero y consulta el enlace a la **traza de Langfuse**.
 
 ---
 
@@ -396,8 +398,8 @@ El script abre la interfaz, rellena un caso de despido, espera a que el borrador
 pendiente de aprobación, pulsa **Aprobar y guardar** y graba todo el flujo (incluido el HITL)
 en `demo_portam.mp4`. Requiere `ffmpeg` para convertir el WEBM a MP4.
 
-Vídeo ya generado: **https://files.catbox.moe/c71rfi.mp4** (copia versionada en
-`assets/demo_portam.mp4` y reproducida también dentro de la interfaz).
+Vídeo ya generado: **`assets/demo_portam.mp4`**, incluido en el repositorio (espejo en línea:
+https://files.catbox.moe/c71rfi.mp4).
 
 ### 8.3 Trazas públicas
 Cada ejecución produce una traza con: clasificación previa, búsquedas RAG (con fuentes),
@@ -467,6 +469,8 @@ verifica el flujo pendiente → aprobar/rechazar sin escribir antes de tiempo y
 ```
 MIA_PR1/
 ├── app.py                        # Interfaz Gradio
+├── assets/
+│   └── demo_portam.mp4           # Vídeo de demostración (entregable)
 ├── src/
 │   ├── agent.py                  # Clasificador, agente, herramientas, trazas
 │   └── rag.py                    # Indexación ChromaDB + búsqueda (+ fallback léxico)

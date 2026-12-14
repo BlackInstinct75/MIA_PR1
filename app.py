@@ -3,7 +3,7 @@
 Ejecución local:
     python app.py
 Despliegue:
-    Hugging Face Spaces (SDK Gradio, app_file: app.py)
+    Render (Docker, ver render.yaml)
 """
 
 from __future__ import annotations
@@ -25,29 +25,155 @@ from src.rag import indexar_base_documental
 BASE_DIR = Path(__file__).resolve().parent
 INFORMES_DIR = BASE_DIR / "informes_preliminares"
 INFORMES_DIR.mkdir(parents=True, exist_ok=True)
-VIDEO_DEMO = BASE_DIR / "assets" / "demo_portam.mp4"
+
+# Tema minimalista: paleta neutra, tipografía limpia, bordes finos y sin sombras.
+TEMA = gr.themes.Base(
+    primary_hue=gr.themes.colors.slate,
+    secondary_hue=gr.themes.colors.slate,
+    neutral_hue=gr.themes.colors.slate,
+    font=["Inter", "system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"],
+    radius_size=gr.themes.sizes.radius_sm,
+)
+
+CSS = """
+footer { display: none !important; }
+.gradio-container { width: 100% !important; max-width: 1060px !important; margin: 0 auto !important; }
+.gradio-container main { max-width: none !important; }
+
+/* Encabezado */
+#portam-header { border: none !important; background: transparent !important; padding: 0 !important; }
+#portam-header h1 {
+    font-size: 1.45rem !important;
+    font-weight: 600 !important;
+    letter-spacing: -0.02em !important;
+    margin: 0 0 0.35rem 0 !important;
+}
+#portam-header p { color: #64748b !important; font-size: 0.95rem !important; margin: 0 !important; }
+
+/* Bloques planos: sin sombras ni tarjetas recargadas */
+.block, .form { box-shadow: none !important; }
+.gradio-container .block { border: none !important; background: transparent !important; }
+
+/* Etiquetas discretas */
+.gradio-container label > span {
+    color: #64748b !important;
+    font-size: 0.78rem !important;
+    font-weight: 500 !important;
+}
+
+/* Campos de entrada */
+.gradio-container input,
+.gradio-container textarea,
+.gradio-container select {
+    border: 1px solid #e2e8f0 !important;
+    border-radius: 8px !important;
+    box-shadow: none !important;
+}
+.gradio-container input:focus,
+.gradio-container textarea:focus {
+    border-color: #94a3b8 !important;
+    box-shadow: none !important;
+    outline: none !important;
+}
+
+/* Botones */
+.gradio-container button {
+    border-radius: 8px !important;
+    box-shadow: none !important;
+    font-weight: 500 !important;
+}
+.gradio-container button.primary { background: #0f172a !important; border-color: #0f172a !important; }
+.gradio-container button.primary:hover { background: #1e293b !important; }
+
+/* Área jurídica: control segmentado */
+.portam-segmento { border: none !important; background: transparent !important; padding: 0 !important; }
+.portam-segmento .wrap:not(.hide) {
+    display: flex !important;
+    gap: 4px;
+    padding: 4px;
+    background: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+}
+.portam-segmento label {
+    flex: 1 1 0;
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    padding: 7px 6px;
+    margin: 0 !important;
+    border-radius: 7px;
+    color: #475569;
+    font-size: 0.8rem;
+    font-weight: 500;
+    cursor: pointer;
+    position: relative;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+.portam-segmento label:hover { color: #0f172a; }
+.portam-segmento label.selected {
+    background: #0f172a;
+    color: #ffffff;
+    font-weight: 600;
+    box-shadow: none;
+}
+.portam-segmento label.selected span { color: #ffffff !important; }
+.portam-segmento label input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+}
+.portam-segmento .label-content,
+.portam-fecha .label-content {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: flex-start !important;
+}
+.portam-segmento .label-content > div,
+.portam-fecha .label-content > div { margin-top: 2px; }
+
+/* Selector de fecha */
+.portam-fecha .timebox { border: none !important; background: transparent !important; }
+.portam-fecha input.time {
+    border: 1px solid #e2e8f0 !important;
+    border-radius: 8px !important;
+    padding: 0.55rem 0.75rem !important;
+}
+
+/* Panel de resultados */
+#portam-panel .prose { font-size: 0.9rem; }
+
+/* Texto secundario (estado del sistema) */
+.portam-muted, .portam-muted * { color: #94a3b8 !important; font-size: 0.8rem !important; }
+.portam-muted p { margin: 0 !important; }
+"""
 
 
 def _estado_corpus_md() -> str:
     try:
         estado = estado_indice()
     except Exception as exc:  # noqa: BLE001
-        return f"⚠️ No se pudo consultar el corpus: `{exc}`"
-    icono = "✅" if estado["fragmentos"] else "⚠️"
+        return f"Corpus no disponible: `{exc}`"
+    indice = "creado" if estado["indexado"] else "pendiente de crear"
     return (
-        f"{icono} **Corpus:** {estado['documentos']} documentos · "
-        f"{estado['fragmentos']} fragmentos · "
-        f"índice vectorial {'creado' if estado['indexado'] else 'pendiente de crear'}"
+        f"Corpus: {estado['documentos']} documentos · {estado['fragmentos']} fragmentos · "
+        f"índice vectorial {indice}"
     )
 
 
 def _estado_servicios_md() -> str:
-    llm = "✅ OpenRouter" if os.getenv("OPENROUTER_API_KEY") else "❌ sin OPENROUTER_API_KEY"
+    llm = (
+        "OpenRouter conectado"
+        if os.getenv("OPENROUTER_API_KEY")
+        else "OpenRouter sin configurar (falta OPENROUTER_API_KEY)"
+    )
     if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
-        trazas = "✅ Langfuse"
+        trazas = "Langfuse activo"
     else:
-        trazas = "⚠️ Langfuse sin configurar (la app funciona, pero no se trazan ejecuciones)"
-    return f"**Servicios:** {llm} · {trazas}"
+        trazas = "Langfuse sin configurar (la app funciona, pero no se trazan ejecuciones)"
+    return f"{llm} · {trazas}"
 
 
 hoy = date.today()
@@ -138,7 +264,7 @@ def generar_borrador(hechos: str, rama: str, fecha_hecho: str):
         resultado = iniciar_triaje(
             hechos=hechos.strip(),
             rama=rama,
-            fecha_hecho=(fecha_hecho or "").strip(),
+            fecha_hecho=str(fecha_hecho or "").strip()[:10],
         )
     except Exception as exc:  # noqa: BLE001 - mostrar el fallo, no ocultarlo
         raise gr.Error(
@@ -186,37 +312,35 @@ def indexar(progreso=gr.Progress()):
     return _estado_corpus_md()
 
 
-with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=gr.themes.Soft()) as demo:
+with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=TEMA, css=CSS) as demo:
     gr.Markdown(
-        """
-        # PORTAM & Asociados Abogados
-        ### Asistente de triaje jurídico e informes preliminares
-        **RAG + Agente DeepAgents + Skills + Langfuse + Human-in-the-Loop real**
-
-        Introduce los hechos del caso para localizar normativa aplicable, detectar plazos
-        críticos y generar un **borrador de informe preliminar**. El agente **se detiene antes
-        de guardar**: el letrado revisa el borrador y lo aprueba o rechaza. Nunca sustituye el
-        criterio profesional.
-        """
+        "# PORTAM & Asociados Abogados\n"
+        "Triaje jurídico e informes preliminares. Describe los hechos y el agente localiza la "
+        "normativa aplicable, calcula plazos e importes y **prepara un borrador que apruebas "
+        "antes de que se guarde**. Nunca sustituye el criterio profesional.",
+        elem_id="portam-header",
     )
     sesion_state = gr.State("")
-    estado_corpus = gr.Markdown(_estado_corpus_md())
-    gr.Markdown(_estado_servicios_md())
 
     with gr.Row():
-        with gr.Column(scale=1):
-            rama_input = gr.Dropdown(
+        with gr.Column(scale=1, min_width=360):
+            rama_input = gr.Radio(
                 choices=[
-                    "Derecho Laboral",
-                    "Civil / Arrendamientos (fuera de ámbito)",
-                    "Consumo / Mercantil (fuera de ámbito)",
+                    ("Laboral", "Derecho Laboral"),
+                    ("Arrendamientos", "Civil / Arrendamientos (fuera de ámbito)"),
+                    ("Mercantil", "Consumo / Mercantil (fuera de ámbito)"),
                 ],
                 value="Derecho Laboral",
                 label="Área jurídica",
+                info="Solo el Derecho Laboral está cubierto por el corpus actual.",
+                elem_classes=["portam-segmento"],
             )
-            fecha_input = gr.Textbox(
-                label="Fecha clave del hecho (YYYY-MM-DD)",
-                placeholder="Ej. 2026-11-23",
+            fecha_input = gr.DateTime(
+                label="Fecha clave del hecho",
+                info="Fecha del despido, de la comunicación o del devengo.",
+                include_time=False,
+                type="string",
+                elem_classes=["portam-fecha"],
             )
             hechos_input = gr.Textbox(
                 label="Hechos del caso / consulta del letrado",
@@ -232,46 +356,31 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=gr.them
                     components=[hechos_input, fecha_input],
                     value="Limpiar",
                 )
-                btn_generar = gr.Button("1. Preparar borrador", variant="primary")
+                btn_generar = gr.Button("Preparar borrador", variant="primary")
 
-            gr.Examples(
-                examples=EJEMPLOS_CASOS,
-                inputs=[hechos_input, rama_input, fecha_input],
-                label="Casos de prueba rápidos",
-            )
-
-            with gr.Accordion("Estado del sistema y mantenimiento", open=False):
-                gr.Markdown(
-                    "El índice vectorial se reconstruye automáticamente cuando cambia el "
-                    "corpus. Usa el botón solo si actualizas `data/` y quieres forzar el "
-                    "reindexado (consume tokens de embeddings)."
-                )
-                btn_indexar = gr.Button("Reindexar corpus")
-                estado_indexado = gr.Markdown()
-
-        with gr.Column(scale=1):
+        with gr.Column(scale=1, min_width=360, elem_id="portam-panel"):
             alerta_output = gr.Markdown(
                 value=(
-                    "**HITL activo:** el agente prepara el borrador y se pausa antes de "
-                    "guardarlo. La validación jurídica y el visto bueno final corresponden "
-                    "siempre al letrado."
+                    "*El aviso de urgencia y de revisión humana aparecerá aquí. El agente "
+                    "prepara el borrador y se pausa antes de guardarlo; el visto bueno final "
+                    "corresponde siempre al letrado.*"
                 ),
                 label="Urgencia y revisión humana",
-            )
-            traza_output = gr.Markdown(
-                value="_La traza de la ejecución aparecerá aquí._",
-                label="Observabilidad",
             )
             resumen_output = gr.Markdown(
                 value="*Aquí aparecerá el resumen del triaje y la normativa consultada.*",
                 label="Resumen de triaje",
             )
+            traza_output = gr.Markdown(
+                value="_La traza de la ejecución aparecerá aquí._",
+                label="Observabilidad",
+            )
 
             with gr.Group(visible=False) as aprobacion_group:
                 gr.Markdown(
-                    "### ⏸️ Aprobación humana requerida\n"
-                    "El agente ha preparado el borrador pero **no lo ha guardado**. "
-                    "Decide como letrado responsable:"
+                    "#### Aprobación humana requerida\n"
+                    "El borrador está preparado pero **no se ha guardado**. Decide como "
+                    "letrado responsable:"
                 )
                 motivo_input = gr.Textbox(
                     label="Motivo del rechazo (opcional)",
@@ -279,28 +388,35 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=gr.them
                     lines=2,
                 )
                 with gr.Row():
-                    btn_rechazar = gr.Button("🚫 Rechazar borrador", variant="stop")
-                    btn_aprobar = gr.Button("✅ Aprobar y guardar", variant="primary")
+                    btn_rechazar = gr.Button("Rechazar borrador")
+                    btn_aprobar = gr.Button("Aprobar y guardar", variant="primary")
 
-    with gr.Accordion("Ver / descargar borrador del informe preliminar (.md)", open=True):
-        informe_md_output = gr.Code(
-            label="Contenido del informe generado",
-            language="markdown",
-            lines=18,
+    gr.Examples(
+        examples=EJEMPLOS_CASOS,
+        inputs=[hechos_input, rama_input, fecha_input],
+        label="Casos de ejemplo",
+    )
+
+    with gr.Accordion("Ver / descargar borrador del informe preliminar", open=True):
+        informe_md_output = gr.Markdown(
+            label="Informe generado",
+            value="",
         )
-        archivo_output = gr.File(label="Descargar informe (.md)")
+        archivo_output = gr.DownloadButton(
+            "Descargar informe (.md)",
+            value=None,
+            variant="secondary",
+        )
 
-    with gr.Accordion("Vídeo de demostración (≈29 s)", open=False):
-        if VIDEO_DEMO.exists():
-            gr.Video(
-                value=str(VIDEO_DEMO),
-                label="Flujo completo: preparar borrador → aprobar → guardar",
-            )
-        else:
-            gr.Markdown(
-                "_Vídeo no incluido en esta copia. Genera uno con "
-                "`python -m scripts.grabar_demo`._"
-            )
+    with gr.Accordion("Estado del sistema", open=False):
+        estado_corpus = gr.Markdown(_estado_corpus_md(), elem_classes=["portam-muted"])
+        gr.Markdown(_estado_servicios_md(), elem_classes=["portam-muted"])
+        gr.Markdown(
+            "El índice vectorial se reconstruye automáticamente cuando cambia el corpus. "
+            "Fuerza el reindexado solo si actualizas `data/` (consume tokens de embeddings)."
+        )
+        btn_indexar = gr.Button("Reindexar corpus")
+        estado_indexado = gr.Markdown()
 
     salidas_flujo = [
         sesion_state,

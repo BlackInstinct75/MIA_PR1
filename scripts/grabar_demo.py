@@ -112,11 +112,11 @@ def main() -> None:
 
             hechos.fill(CASO)
             página.wait_for_timeout(800)
-            página.get_by_label("Fecha clave del hecho (YYYY-MM-DD)").fill(FECHA)
+            página.locator("input.time").fill(FECHA)
             página.wait_for_timeout(800)
 
             print("Generando borrador (puede tardar)…")
-            página.get_by_role("button", name="1. Preparar borrador").click()
+            página.get_by_role("button", name="Preparar borrador").click()
 
             aprobar = página.get_by_role("button", name="Aprobar y guardar")
             aprobar.wait_for(state="visible", timeout=args.timeout * 1000)
