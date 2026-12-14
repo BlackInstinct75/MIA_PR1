@@ -123,6 +123,7 @@ def _resultado_ui(resultado: dict):
         contenido,
         archivo_descarga,
         gr.update(visible=bool(resultado.get("pendiente"))),
+        _estado_corpus_md(),
     )
 
 
@@ -309,6 +310,7 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=gr.them
         informe_md_output,
         archivo_output,
         aprobacion_group,
+        estado_corpus,
     ]
 
     btn_generar.click(

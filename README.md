@@ -24,7 +24,7 @@ dictámenes, no se dirige al cliente y no sustituye el criterio del abogado.
 | Entregable | Enlace |
 |---|---|
 | Repositorio | https://github.com/BlackInstinct75/MIA_PR1 |
-| Agente desplegado | **pendiente de URL de Render** (ver §6.1) |
+| Agente desplegado | https://portam-asistente-juridico.onrender.com |
 | Vídeo de demostración | https://files.catbox.moe/c71rfi.mp4 · copia en `assets/demo_portam.mp4` |
 | Trazas públicas de Langfuse | ver [§8.3](#83-trazas-públicas) |
 
@@ -315,7 +315,11 @@ El proyecto incluye `Dockerfile`, `.dockerignore` y `render.yaml` listos para Re
 4. Rellena los secretos que aparecen como `sync: false`:
    `OPENROUTER_API_KEY`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`.
 5. Aplica el Blueprint. La primera build instala `requirements.txt` y arranca `app.py`.
-6. Comprueba `https://<servicio>.onrender.com` y el panel **"Estado del sistema"**.
+6. Comprueba `https://portam-asistente-juridico.onrender.com` y el panel **"Estado del
+   sistema"**.
+
+Despliegue actual: **https://portam-asistente-juridico.onrender.com** (verificado con el flujo
+HITL completo: preparar → aprobar → descargar informe).
 
 Notas del plan free: el servicio **se duerme tras ~15 minutos sin tráfico** (la primera visita
 tarda en despertar) y tiene **512 MB de RAM**. El filesystem es efímero: los informes y las
