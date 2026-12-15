@@ -810,7 +810,11 @@ def iniciar_triaje(
         sesion=sesion,
         estado="pendiente",
         pendiente=True,
-        resumen=solicitud["borrador"],
+        resumen=(
+            "### Borrador preparado — pendiente de aprobación\n\n"
+            "Revísalo en el panel inferior y decide como letrado responsable. "
+            "**No se ha guardado nada todavía.**"
+        ),
         alerta=_alerta_pendiente(decision, solicitud["borrador"]),
         borrador=solicitud["borrador"],
         titulo=solicitud["titulo"] or f"triaje_{rama}",

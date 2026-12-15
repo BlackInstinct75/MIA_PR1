@@ -221,9 +221,9 @@ EJEMPLOS_CASOS = [
 def _resultado_ui(resultado: dict):
     """Traduce la respuesta del agente a los componentes de Gradio.
 
-    Durante la revisión, el borrador se muestra en el panel principal (donde están los
-    botones de aprobación) y la sección inferior permanece oculta. Tras aprobar, el panel
-    principal solo confirma la acción y el informe completo aparece una única vez abajo.
+    El borrador completo aparece siempre en el panel inferior. El panel principal solo
+    muestra el aviso de urgencia y el estado. El botón de descarga permanece oculto hasta
+    que el letrado aprueba el borrador.
     """
     estado = resultado.get("estado", "info")
     pendiente = estado == "pendiente"
@@ -232,7 +232,10 @@ def _resultado_ui(resultado: dict):
     archivo_descarga = None
     contenido = ""
 
-    if aprobado:
+    if pendiente:
+        contenido = resultado.get("borrador") or ""
+        principal = resultado.get("resumen", "")
+    elif aprobado:
         contenido = resultado.get("borrador") or ""
         if ruta:
             ruta_path = Path(ruta)
@@ -242,8 +245,7 @@ def _resultado_ui(resultado: dict):
                     contenido = ruta_path.read_text(encoding="utf-8")
         principal = (
             "#### Informe aprobado y guardado\n\n"
-            "El borrador completo está disponible en el panel inferior. "
-            "También puedes descargarlo en Markdown."
+            "El informe completo está disponible abajo. Ya puedes descargarlo en Markdown."
         )
         if not ruta:
             principal = (
@@ -253,10 +255,6 @@ def _resultado_ui(resultado: dict):
             )
     else:
         principal = resultado.get("resumen", "")
-        borrador = resultado.get("borrador") or ""
-        if pendiente and borrador and borrador not in principal:
-            # Errores al aprobar: se mantiene el aviso y debajo el borrador para reintentar.
-            principal = f"{principal}\n\n---\n\n{borrador}"
 
     if resultado.get("trace_url"):
         traza_md = f"[Abrir traza en Langfuse]({resultado['trace_url']})"
@@ -271,9 +269,9 @@ def _resultado_ui(resultado: dict):
         resultado.get("alerta", ""),
         traza_md,
         contenido,
-        archivo_descarga,
+        gr.update(value=archivo_descarga, visible=aprobado and bool(archivo_descarga)),
         gr.update(visible=pendiente),
-        gr.update(visible=aprobado),
+        gr.update(visible=bool(contenido)),
         _estado_corpus_md(),
     )
 
@@ -370,38 +368,38 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=TEMA, c
                 )
                 btn_generar = gr.Button("Preparar borrador", variant="primary")
 
-        with gr.Column(scale=1, min_width=360, elem_id="portam-panel"):
-            alerta_output = gr.Markdown(
-                value=(
-                    "*El aviso de urgencia y de revisión humana aparecerá aquí. El agente "
-                    "prepara el borrador y se pausa antes de guardarlo; el visto bueno final "
-                    "corresponde siempre al letrado.*"
-                ),
-                label="Urgencia y revisión humana",
-            )
-            resumen_output = gr.Markdown(
-                value="*Aquí aparecerá el borrador para que lo revises antes de aprobarlo.*",
-                label="Borrador y estado del triaje",
-            )
-            traza_output = gr.Markdown(
-                value="_La traza de la ejecución aparecerá aquí._",
-                label="Observabilidad",
-            )
+    with gr.Column(elem_id="portam-panel"):
+        alerta_output = gr.Markdown(
+            value=(
+                "*El aviso de urgencia y de revisión humana aparecerá aquí. El agente "
+                "prepara el borrador y se pausa antes de guardarlo; el visto bueno final "
+                "corresponde siempre al letrado.*"
+            ),
+            label="Urgencia y revisión humana",
+        )
+        resumen_output = gr.Markdown(
+            value="*Aquí aparecerá el borrador para que lo revises antes de aprobarlo.*",
+            label="Borrador y estado del triaje",
+        )
+        traza_output = gr.Markdown(
+            value="_La traza de la ejecución aparecerá aquí._",
+            label="Observabilidad",
+        )
 
-            with gr.Group(visible=False) as aprobacion_group:
-                gr.Markdown(
-                    "#### Aprobación humana requerida\n"
-                    "El borrador está preparado pero **no se ha guardado**. Decide como "
-                    "letrado responsable:"
-                )
-                motivo_input = gr.Textbox(
-                    label="Motivo del rechazo (opcional)",
-                    placeholder="Ej. falta citar el convenio colectivo aplicable…",
-                    lines=2,
-                )
-                with gr.Row():
-                    btn_rechazar = gr.Button("Rechazar borrador")
-                    btn_aprobar = gr.Button("Aprobar y guardar", variant="primary")
+        with gr.Group(visible=False) as aprobacion_group:
+            gr.Markdown(
+                "#### Aprobación humana requerida\n"
+                "El borrador está preparado pero **no se ha guardado**. Decide como "
+                "letrado responsable:"
+            )
+            motivo_input = gr.Textbox(
+                label="Motivo del rechazo (opcional)",
+                placeholder="Ej. falta citar el convenio colectivo aplicable…",
+                lines=2,
+            )
+            with gr.Row():
+                btn_rechazar = gr.Button("Rechazar borrador")
+                btn_aprobar = gr.Button("Aprobar y guardar", variant="primary")
 
     gr.Examples(
         examples=EJEMPLOS_CASOS,
@@ -410,18 +408,19 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=TEMA, c
     )
 
     with gr.Accordion(
-        "Informe aprobado — ver / descargar (.md)",
+        "Borrador / informe — ver y descargar (.md)",
         open=True,
         visible=False,
     ) as informe_group:
         informe_md_output = gr.Markdown(
-            label="Contenido del informe aprobado",
+            label="Contenido del borrador",
             value="",
         )
         archivo_output = gr.DownloadButton(
             "Descargar informe (.md)",
             value=None,
             variant="secondary",
+            visible=False,
         )
 
     with gr.Accordion("Estado del sistema", open=False):

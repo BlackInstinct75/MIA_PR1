@@ -25,7 +25,7 @@ dictámenes, no se dirige al cliente y no sustituye el criterio del abogado.
 |---|---|
 | Repositorio | https://github.com/BlackInstinct75/MIA_PR1 |
 | Agente desplegado | https://portam-asistente-juridico.onrender.com |
-| Vídeo de demostración | `assets/demo_portam.mp4` (incluido en el repositorio) · [ver en línea](https://files.catbox.moe/27amkg.mp4) |
+| Vídeo de demostración | `assets/demo_portam.mp4` (incluido en el repositorio) · [ver en línea](https://files.catbox.moe/ucqfgg.mp4) |
 | Trazas públicas de Langfuse | ver [§8.3](#83-trazas-públicas) |
 
 ---
@@ -358,12 +358,12 @@ también se puede crear el Space manualmente y subir el repositorio.
    `empresa B`).
 4. Pulsa **Preparar borrador**. El agente investiga y redacta, pero **se detiene antes de
    guardar**.
-5. Revisa el borrador en el panel derecho, junto a los botones de **aprobación humana**.
-   La sección inferior de descarga permanece oculta mientras no apruebes.
+5. Revisa el borrador en el panel inferior. El **botón de descarga permanece oculto** hasta
+   que apruebes.
 6. Pulsa **Aprobar y guardar** si el borrador es correcto, o **Rechazar borrador**
    indicando el motivo. Solo la aprobación escribe el `.md`.
-7. Tras aprobar, el informe completo aparece **una sola vez** abajo, con el botón de descarga
-   y el enlace a la **traza de Langfuse**.
+7. Tras aprobar, el informe sigue **una sola vez** abajo y aparece el botón de descarga y el
+   enlace a la **traza de Langfuse**.
 
 ---
 
@@ -400,7 +400,7 @@ pendiente de aprobación, pulsa **Aprobar y guardar** y graba todo el flujo (inc
 en `demo_portam.mp4`. Requiere `ffmpeg` para convertir el WEBM a MP4.
 
 Vídeo ya generado: **`assets/demo_portam.mp4`**, incluido en el repositorio (espejo en línea:
-https://files.catbox.moe/27amkg.mp4).
+https://files.catbox.moe/ucqfgg.mp4).
 
 ### 8.3 Trazas públicas
 Cada ejecución produce una traza con: clasificación previa, búsquedas RAG (con fuentes),
