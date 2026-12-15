@@ -25,7 +25,7 @@ dictámenes, no se dirige al cliente y no sustituye el criterio del abogado.
 |---|---|
 | Repositorio | https://github.com/BlackInstinct75/MIA_PR1 |
 | Agente desplegado | https://portam-asistente-juridico.onrender.com |
-| Vídeo de demostración | `assets/demo_portam.mp4` (incluido en el repositorio) · [ver en línea](https://files.catbox.moe/ucqfgg.mp4) |
+| Vídeo de demostración | `demo.mp4` (2:20, con audio) · [ver en línea](https://files.catbox.moe/8kgy45.mp4) |
 | Trazas públicas de Langfuse | ver [§8.3](#83-trazas-públicas) |
 
 ---
@@ -399,8 +399,11 @@ El script abre la interfaz, rellena un caso de despido, espera a que el borrador
 pendiente de aprobación, pulsa **Aprobar y guardar** y graba todo el flujo (incluido el HITL)
 en `demo_portam.mp4`. Requiere `ffmpeg` para convertir el WEBM a MP4.
 
-Vídeo ya generado: **`assets/demo_portam.mp4`**, incluido en el repositorio (espejo en línea:
-https://files.catbox.moe/ucqfgg.mp4).
+Vídeo completo de la entrega: **`demo.mp4`** (2:20, 1080p, con audio), también disponible en
+https://files.catbox.moe/8kgy45.mp4.
+
+Clip corto generado automáticamente por este script: `assets/demo_portam.mp4`
+(https://files.catbox.moe/ucqfgg.mp4).
 
 ### 8.3 Trazas públicas
 Cada ejecución produce una traza con: clasificación previa, búsquedas RAG (con fuentes),
@@ -470,8 +473,9 @@ verifica el flujo pendiente → aprobar/rechazar sin escribir antes de tiempo y
 ```
 MIA_PR1/
 ├── app.py                        # Interfaz Gradio
+├── demo.mp4                      # Vídeo de demostración (entregable)
 ├── assets/
-│   └── demo_portam.mp4           # Vídeo de demostración (entregable)
+│   └── demo_portam.mp4           # Clip corto generado automáticamente
 ├── src/
 │   ├── agent.py                  # Clasificador, agente, herramientas, trazas
 │   └── rag.py                    # Indexación ChromaDB + búsqueda (+ fallback léxico)
