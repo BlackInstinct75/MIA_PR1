@@ -25,7 +25,7 @@ dictámenes, no se dirige al cliente y no sustituye el criterio del abogado.
 |---|---|
 | Repositorio | https://github.com/BlackInstinct75/MIA_PR1 |
 | Agente desplegado | https://portam-asistente-juridico.onrender.com |
-| Vídeo de demostración | `assets/demo_portam.mp4` (incluido en el repositorio) · [ver en línea](https://files.catbox.moe/c71rfi.mp4) |
+| Vídeo de demostración | `assets/demo_portam.mp4` (incluido en el repositorio) · [ver en línea](https://files.catbox.moe/27amkg.mp4) |
 | Trazas públicas de Langfuse | ver [§8.3](#83-trazas-públicas) |
 
 ---
@@ -358,11 +358,12 @@ también se puede crear el Space manualmente y subir el repositorio.
    `empresa B`).
 4. Pulsa **Preparar borrador**. El agente investiga y redacta, pero **se detiene antes de
    guardar**.
-5. Revisa el contenido en el panel de informe, el **resumen de triaje** y el aviso de
-   **aprobación humana**.
+5. Revisa el borrador en el panel derecho, junto a los botones de **aprobación humana**.
+   La sección inferior de descarga permanece oculta mientras no apruebes.
 6. Pulsa **Aprobar y guardar** si el borrador es correcto, o **Rechazar borrador**
    indicando el motivo. Solo la aprobación escribe el `.md`.
-7. Tras aprobar, descarga el fichero y consulta el enlace a la **traza de Langfuse**.
+7. Tras aprobar, el informe completo aparece **una sola vez** abajo, con el botón de descarga
+   y el enlace a la **traza de Langfuse**.
 
 ---
 
@@ -399,7 +400,7 @@ pendiente de aprobación, pulsa **Aprobar y guardar** y graba todo el flujo (inc
 en `demo_portam.mp4`. Requiere `ffmpeg` para convertir el WEBM a MP4.
 
 Vídeo ya generado: **`assets/demo_portam.mp4`**, incluido en el repositorio (espejo en línea:
-https://files.catbox.moe/c71rfi.mp4).
+https://files.catbox.moe/27amkg.mp4).
 
 ### 8.3 Trazas públicas
 Cada ejecución produce una traza con: clasificación previa, búsquedas RAG (con fuentes),
@@ -450,8 +451,8 @@ verifica el flujo pendiente → aprobar/rechazar sin escribir antes de tiempo y
 ## 10. Limitaciones y trabajo futuro
 
 - **Corpus limitado a Derecho Laboral estatal.** Sin convenios, normativa autonómica ni
-  jurisprudencia. Ampliarlo no requiere tocar el agente: basta añadir `.md` a `data/` y
-  reindexar.
+  jurisprudencia. Ampliarlo no requiere tocar el agente: basta añadir `.md` a `data/`; se
+  reindexa automáticamente en la siguiente búsqueda.
 - **Festivos:** solo nacionales. Los autonómicos y locales se añaden manualmente.
 - **Sin memoria entre consultas:** cada ejecución es independiente. El siguiente paso natural
   es persistir expedientes y permitir consultas de seguimiento.
@@ -501,12 +502,12 @@ MIA_PR1/
 | Síntoma | Causa probable | Solución |
 |---|---|---|
 | `Falta OPENROUTER_API_KEY` | `.env` ausente o vacío | Copia `env.example` y rellena la clave |
-| El panel dice "índice pendiente" | Corpus sin indexar | Pulsa **Reindexar corpus** o `python -m src.rag --forzar` |
+| El panel dice "índice pendiente" | Normal antes de la primera búsqueda | Se indexa solo al generar el primer borrador; para forzarlo: `python -m src.rag --forzar` |
 | RAG responde "respaldo léxico" | Sin clave de embeddings o fallo del vector store | Revisa `OPENROUTER_API_KEY` y la cuota; el fallback léxico mantiene la app operativa |
 | No aparece el enlace a la traza | Langfuse sin configurar | Define `LANGFUSE_PUBLIC_KEY` y `LANGFUSE_SECRET_KEY` |
 | `ModuleNotFoundError` al arrancar | Dependencias desactualizadas | `pip install -r requirements.txt` |
 | El agente no guarda informe | No se ha aprobado el borrador | Pulsa **Aprobar y guardar**; sin aprobación no se escribe nada (HITL) |
-| "No hay ningún borrador pendiente" | Sesión caducada o reinicio del Space | Vuelve a generar el borrador; el checkpointer es en memoria |
+| "No hay ningún borrador pendiente" | Sesión caducada o reinicio del servicio | Vuelve a generar el borrador; el checkpointer es en memoria |
 | Error al aprobar (`GraphRecursionError`, thread_id…) | Estado de LangGraph perdido o agente recreado | Reinicia la app y regenera el borrador; no reconstruyas el agente entre fases |
 
 ---

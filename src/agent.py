@@ -619,6 +619,7 @@ def _solicitud_aprobacion(interrupts: tuple) -> dict | None:
 def _respuesta(
     *,
     sesion: str = "",
+    estado: str = "info",
     pendiente: bool = False,
     resumen: str = "",
     ruta_informe: str | None = None,
@@ -629,6 +630,7 @@ def _respuesta(
 ) -> dict:
     return {
         "sesion": sesion,
+        "estado": estado,
         "pendiente": pendiente,
         "resumen": resumen,
         "ruta_informe": ruta_informe,
@@ -718,6 +720,7 @@ def iniciar_triaje(
         )
         _flush_langfuse()
         return _respuesta(
+            estado="fuera_ambito",
             resumen=resumen,
             alerta=alerta,
             trace_url=_url_traza(_trace_id_actual(handler)),
@@ -740,6 +743,7 @@ def iniciar_triaje(
     except Exception as exc:  # noqa: BLE001 - devolver error legible en la interfaz
         _flush_langfuse()
         return _respuesta(
+            estado="error",
             resumen=(
                 f"### No se pudo completar el triaje\n\n`{type(exc).__name__}: {exc}`\n\n"
                 "Revisa la configuración (OPENROUTER_API_KEY, dependencias) y vuelve a "
@@ -763,6 +767,7 @@ def iniciar_triaje(
         _PENDIENTES.pop(sesion, None)
         contenido = Path(ruta_inesperada).read_text(encoding="utf-8")
         return _respuesta(
+            estado="aprobado",
             resumen=contenido,
             ruta_informe=ruta_inesperada,
             alerta=_alerta_final(decision, ruta_inesperada, aprobado=True),
@@ -777,6 +782,7 @@ def iniciar_triaje(
         if not borrador:
             _flush_langfuse()
             return _respuesta(
+                estado="error",
                 resumen=(
                     "### No se pudo generar un borrador\n\n"
                     "El agente terminó sin producir contenido. Revisa la traza de Langfuse."
@@ -802,11 +808,9 @@ def iniciar_triaje(
 
     return _respuesta(
         sesion=sesion,
+        estado="pendiente",
         pendiente=True,
-        resumen=(
-            "### Borrador preparado — pendiente de aprobación\n\n"
-            "Revisa el contenido en el panel inferior. **No se ha guardado nada todavía.**"
-        ),
+        resumen=solicitud["borrador"],
         alerta=_alerta_pendiente(decision, solicitud["borrador"]),
         borrador=solicitud["borrador"],
         titulo=solicitud["titulo"] or f"triaje_{rama}",
@@ -822,6 +826,7 @@ def decidir_triaje(sesion: str, aprobar: bool, motivo: str = "") -> dict:
     pendiente = _PENDIENTES.get(sesion)
     if pendiente is None:
         return _respuesta(
+            estado="error",
             resumen=(
                 "### No hay ningún borrador pendiente\n\n"
                 "La sesión ha caducado o ya se resolvió. Vuelve a generar el borrador."
@@ -860,6 +865,7 @@ def decidir_triaje(sesion: str, aprobar: bool, motivo: str = "") -> dict:
             _flush_langfuse()
             return _respuesta(
                 sesion=sesion,
+                estado="pendiente",
                 pendiente=True,
                 resumen=(
                     f"### No se pudo resolver la aprobación\n\n`{type(exc).__name__}: {exc}`\n\n"
@@ -878,6 +884,7 @@ def decidir_triaje(sesion: str, aprobar: bool, motivo: str = "") -> dict:
     if not aprobar:
         _flush_langfuse()
         return _respuesta(
+            estado="rechazado",
             resumen=(
                 "### Borrador rechazado\n\n"
                 + (motivo.strip() or "No se ha autorizado el guardado.")
@@ -914,6 +921,7 @@ def decidir_triaje(sesion: str, aprobar: bool, motivo: str = "") -> dict:
 
     _flush_langfuse()
     return _respuesta(
+        estado="aprobado",
         resumen=texto_final,
         ruta_informe=ruta_informe,
         alerta=_alerta_final(decision, ruta_informe, aprobado=True),

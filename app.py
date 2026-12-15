@@ -20,7 +20,6 @@ load_dotenv()
 # Importación directa: si falta una dependencia, la app debe fallar de forma visible,
 # nunca simular un informe. Ver README §"Solución de problemas".
 from src.agent import decidir_triaje, estado_indice, iniciar_triaje
-from src.rag import indexar_base_documental
 
 BASE_DIR = Path(__file__).resolve().parent
 INFORMES_DIR = BASE_DIR / "informes_preliminares"
@@ -220,35 +219,61 @@ EJEMPLOS_CASOS = [
 
 
 def _resultado_ui(resultado: dict):
-    """Traduce la respuesta del agente a los componentes de Gradio."""
+    """Traduce la respuesta del agente a los componentes de Gradio.
+
+    Durante la revisión, el borrador se muestra en el panel principal (donde están los
+    botones de aprobación) y la sección inferior permanece oculta. Tras aprobar, el panel
+    principal solo confirma la acción y el informe completo aparece una única vez abajo.
+    """
+    estado = resultado.get("estado", "info")
+    pendiente = estado == "pendiente"
+    aprobado = estado == "aprobado"
     ruta = resultado.get("ruta_informe")
     archivo_descarga = None
-    contenido = resultado.get("borrador") or ""
+    contenido = ""
 
-    if ruta:
-        ruta_path = Path(ruta)
-        if ruta_path.exists():
-            archivo_descarga = str(ruta_path)
-            if not contenido:
-                contenido = ruta_path.read_text(encoding="utf-8")
-    if not contenido:
-        contenido = resultado.get("resumen", "")
+    if aprobado:
+        contenido = resultado.get("borrador") or ""
+        if ruta:
+            ruta_path = Path(ruta)
+            if ruta_path.exists():
+                archivo_descarga = str(ruta_path)
+                if not contenido:
+                    contenido = ruta_path.read_text(encoding="utf-8")
+        principal = (
+            "#### Informe aprobado y guardado\n\n"
+            "El borrador completo está disponible en el panel inferior. "
+            "También puedes descargarlo en Markdown."
+        )
+        if not ruta:
+            principal = (
+                "#### Informe aprobado\n\n"
+                "No se pudo escribir el fichero. Revisa los permisos de "
+                "`informes_preliminares/`."
+            )
+    else:
+        principal = resultado.get("resumen", "")
+        borrador = resultado.get("borrador") or ""
+        if pendiente and borrador and borrador not in principal:
+            # Errores al aprobar: se mantiene el aviso y debajo el borrador para reintentar.
+            principal = f"{principal}\n\n---\n\n{borrador}"
 
     if resultado.get("trace_url"):
         traza_md = f"[Abrir traza en Langfuse]({resultado['trace_url']})"
-    elif resultado.get("pendiente"):
+    elif pendiente:
         traza_md = "_La traza se publicará en Langfuse al resolver la aprobación._"
     else:
         traza_md = "_Trazas no configuradas (define LANGFUSE_PUBLIC_KEY y LANGFUSE_SECRET_KEY)._"
 
     return (
         resultado.get("sesion", ""),
-        resultado.get("resumen", ""),
+        principal,
         resultado.get("alerta", ""),
         traza_md,
         contenido,
         archivo_descarga,
-        gr.update(visible=bool(resultado.get("pendiente"))),
+        gr.update(visible=pendiente),
+        gr.update(visible=aprobado),
         _estado_corpus_md(),
     )
 
@@ -297,19 +322,6 @@ def rechazar_borrador(sesion: str, motivo: str = ""):
             f"No se pudo rechazar el borrador ({type(exc).__name__}: {exc})."
         ) from exc
     return _resultado_ui(resultado)
-
-
-def indexar(progreso=gr.Progress()):
-    progreso(0.1, desc="Leyendo corpus…")
-    try:
-        n = indexar_base_documental(forzar=True)
-    except Exception as exc:  # noqa: BLE001
-        raise gr.Error(f"No se pudo indexar: {exc}") from exc
-    progreso(1.0, desc="Listo")
-    if n == 0:
-        raise gr.Error("No hay documentos en data/. Añade el corpus antes de indexar.")
-    gr.Info(f"Corpus indexado: {n} fragmentos.")
-    return _estado_corpus_md()
 
 
 with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=TEMA, css=CSS) as demo:
@@ -368,8 +380,8 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=TEMA, c
                 label="Urgencia y revisión humana",
             )
             resumen_output = gr.Markdown(
-                value="*Aquí aparecerá el resumen del triaje y la normativa consultada.*",
-                label="Resumen de triaje",
+                value="*Aquí aparecerá el borrador para que lo revises antes de aprobarlo.*",
+                label="Borrador y estado del triaje",
             )
             traza_output = gr.Markdown(
                 value="_La traza de la ejecución aparecerá aquí._",
@@ -397,9 +409,13 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=TEMA, c
         label="Casos de ejemplo",
     )
 
-    with gr.Accordion("Ver / descargar borrador del informe preliminar", open=True):
+    with gr.Accordion(
+        "Informe aprobado — ver / descargar (.md)",
+        open=True,
+        visible=False,
+    ) as informe_group:
         informe_md_output = gr.Markdown(
-            label="Informe generado",
+            label="Contenido del informe aprobado",
             value="",
         )
         archivo_output = gr.DownloadButton(
@@ -411,12 +427,6 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=TEMA, c
     with gr.Accordion("Estado del sistema", open=False):
         estado_corpus = gr.Markdown(_estado_corpus_md(), elem_classes=["portam-muted"])
         gr.Markdown(_estado_servicios_md(), elem_classes=["portam-muted"])
-        gr.Markdown(
-            "El índice vectorial se reconstruye automáticamente cuando cambia el corpus. "
-            "Fuerza el reindexado solo si actualizas `data/` (consume tokens de embeddings)."
-        )
-        btn_indexar = gr.Button("Reindexar corpus")
-        estado_indexado = gr.Markdown()
 
     salidas_flujo = [
         sesion_state,
@@ -426,6 +436,7 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=TEMA, c
         informe_md_output,
         archivo_output,
         aprobacion_group,
+        informe_group,
         estado_corpus,
     ]
 
@@ -444,7 +455,6 @@ with gr.Blocks(title="PORTAM & Asociados — Asistente Jurídico", theme=TEMA, c
         inputs=[sesion_state, motivo_input],
         outputs=salidas_flujo,
     )
-    btn_indexar.click(fn=indexar, outputs=[estado_indexado])
 
 
 if __name__ == "__main__":

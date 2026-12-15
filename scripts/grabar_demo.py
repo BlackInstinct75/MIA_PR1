@@ -123,15 +123,16 @@ def main() -> None:
             print("Borrador listo y pendiente de aprobación. Grabando revisión…")
             página.wait_for_timeout(2_500)
 
-            página.get_by_text("Ver / descargar borrador").scroll_into_view_if_needed()
+            página.get_by_text("Aprobación humana requerida").scroll_into_view_if_needed()
             página.wait_for_timeout(4_000)
 
             print("Aprobando el guardado…")
             aprobar.click()
-            página.get_by_text("Aprobado por el letrado").wait_for(
+            página.get_by_text("Informe aprobado y guardado").wait_for(
                 state="visible", timeout=120_000
             )
-            página.wait_for_timeout(3_500)
+            página.get_by_text("Informe aprobado — ver / descargar").scroll_into_view_if_needed()
+            página.wait_for_timeout(4_000)
 
             vídeo = página.video
             contexto.close()
